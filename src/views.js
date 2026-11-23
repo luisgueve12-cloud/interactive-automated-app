@@ -248,17 +248,20 @@ function automations(state, summary, format) {
 
 export function challengeItems(state) {
   const today = dayDate();
+  const totalDebt = (state.workspace.debts || []).reduce((sum, item) => sum + Math.max(0, Number(item.balance) || 0), 0);
+  const hasCardPayment = (state.workspace.transactions || []).some(item => item.isCardPayment || /payment\s*thank\s*you|autopay|card\s*payment/i.test(item.name || ''));
   return [
     { id: 'setup', type: 'setup', icon: 'switch', title: 'Log your first transaction', body: 'The first small step toward a clearer picture.', done: state.workspace.transactions.length > 0, points: 30 },
-    { id: 'budget', type: 'budget', icon: 'pie', title: 'Set a category budget', body: 'Give one spending category a monthly limit.', done: state.workspace.budgets.length > 0, points: 40 },
-    { id: 'goal', type: 'goal', icon: 'target', title: 'Give savings a goal', body: 'Name something worth saving for.', done: state.workspace.goals.length > 0, points: 40 },
+    { id: 'debt-tracked', type: 'budget', icon: 'wallet', title: 'Track your card balances', body: 'Add or import a credit card statement into your debt tracker.', done: (state.workspace.debts || []).length > 0, points: 35 },
+    { id: 'card-payment', type: 'goal', icon: 'check', title: 'Record a credit card payment', body: 'Log or import a payment toward one of your cards.', done: hasCardPayment, points: 45 },
+    { id: 'debt-free-milestone', type: 'goal', icon: 'star', title: 'Zero out a tracked balance', body: 'Bring total tracked debt down to $0.', done: (state.workspace.debts || []).length > 0 && totalDebt === 0, points: 100 },
     { id: `checkin-${today}`, type: 'checkin', icon: 'calendar', title: 'Daily money check-in', body: 'Log or import an entry dated today.', done: state.workspace.transactions.some(item => item.date === today), points: 15 },
   ];
 }
 
 function challenges(state) {
-  const lookup = { setup: 30, budget: 40, goal: 40, checkin: 15 };
-  const points = state.workspace.claims.reduce((sum, claim) => sum + lookup[claim.type], 0);
+  const lookup = { setup: 30, budget: 35, goal: 45, checkin: 15 };
+  const points = state.workspace.claims.reduce((sum, claim) => sum + (lookup[claim.type] || 0), 0);
   return `<div class="secondary-grid"><section class="card feature-card">${cardHeader('Your challenges', 'Claim points as you build your money habits.')}${challengeItems(state).map(item => {
     const claimed = state.workspace.claims.some(claim => claim.id === item.id);
     return `<div class="list-row challenge-row">${badge(item.icon, 'sage')}<div><strong>${item.title}</strong><small>${item.body}</small></div>${claimed ? tag('Claimed', 'sage') : button(`+${item.points} XP`, 'claim', item.done ? 'star' : 'lock', item.done ? 'primary' : '', `data-id="${item.id}" ${item.done ? '' : 'disabled'}`)}</div>`;
