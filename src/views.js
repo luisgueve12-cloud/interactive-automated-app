@@ -177,9 +177,9 @@ export function transactionList(state, format) {
   const list = filteredTransactions(state);
   const selectedSet = state.selectedIds instanceof Set ? state.selectedIds : new Set();
   const visible = list.slice(0, state.listLimit);
-  const allVisibleSelected = visible.length > 0 && visible.every(item => selectedSet.has(item.id));
+  const allMatchingSelected = list.length > 0 && list.every(item => selectedSet.has(item.id));
   return list.length
-    ? `<div class="list-toolbar"><p class="result-count">${list.length} ${list.length === 1 ? 'transaction' : 'transactions'}</p>${button(allVisibleSelected ? 'Deselect visible' : 'Select visible', 'select-all', '', 'text-button')}</div>${bulkActionBar(selectedSet.size, Boolean(state.confirmingBulkDelete))}<div class="entries">${visible.map(item => transactionRow(item, format, { selectable: true, selected: selectedSet.has(item.id) })).join('')}</div>${list.length > state.listLimit ? `<div class="load-more">${button('Show more', 'more', 'down')}</div>` : ''}`
+    ? `<div class="list-toolbar"><p class="result-count">${list.length} ${list.length === 1 ? 'transaction' : 'transactions'}</p>${button(allMatchingSelected ? 'Deselect all' : 'Select all', 'select-all', '', 'text-button')}</div>${bulkActionBar(selectedSet.size, Boolean(state.confirmingBulkDelete))}<div class="entries">${visible.map(item => transactionRow(item, format, { selectable: true, selected: selectedSet.has(item.id) })).join('')}</div>${list.length > state.listLimit ? `<div class="load-more">${button('Show more', 'more', 'down')}</div>` : ''}`
     : empty('search', state.workspace.transactions.length ? 'No matches' : 'No transactions yet', state.workspace.transactions.length ? 'Try a different search or clear your filters.' : 'Import a statement or add a transaction to get started.', state.workspace.transactions.length ? button('Clear filters', 'reset-filter') : button('New transaction', 'transaction', 'plus', 'primary'));
 }
 
