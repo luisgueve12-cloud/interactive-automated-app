@@ -346,10 +346,10 @@ const actions = {
     render();
   },
   'select-all': () => {
-    const visible = filteredTransactions(state);
-    const allSelected = visible.length > 0 && visible.every(item => state.selectedIds.has(item.id));
-    if (allSelected) visible.forEach(item => state.selectedIds.delete(item.id));
-    else visible.forEach(item => state.selectedIds.add(item.id));
+    const matching = filteredTransactions(state);
+    const allSelected = matching.length > 0 && matching.every(item => state.selectedIds.has(item.id));
+    if (allSelected) matching.forEach(item => state.selectedIds.delete(item.id));
+    else matching.forEach(item => state.selectedIds.add(item.id));
     state.confirmingBulkDelete = false;
     render();
   },
