@@ -1,5 +1,5 @@
-import { asDate, categories, dayDate, dateLabel, forecastDebt, guessBills, moveDate, percent, spendCategories, summarize, total } from './model.js';
-import { badge, button, cardHeader, catIcon, catName, categoryOptions, empty, esc, gauge, goalCard, icon, iconButton, initials, input, moneyFormatter, tag, transactionRow } from './ui.js';
+import { asDate, categories, dayDate, dateLabel, forecastDebt, guessBills, merchantRankings, moveDate, percent, spendCategories, spendingAlerts, summarize, total } from './model.js';
+import { badge, bulkActionBar, button, cardHeader, catIcon, catName, categoryOptions, empty, esc, gauge, goalCard, icon, iconButton, initials, input, merchantRankingsCard, moneyFormatter, spendingAlertsCard, tag, transactionRow } from './ui.js';
 
 export const pages = [
   ['overview', 'Overview', 'overview'], ['transactions', 'Transactions', 'switch'], ['budgets', 'Budgets', 'pie'],
@@ -141,6 +141,8 @@ function overview(state, summary, format) {
   const dateDelta = nearBill ? Math.round((+asDate(nearBill.date) - +asDate(summary.today)) / 86400000) : null;
   const balance = new Intl.NumberFormat('en-US', { style: 'currency', currency: state.workspace.currency, minimumFractionDigits: 2 }).formatToParts(summary.balance);
   const displayBalance = state.hidden ? format(summary.balance) : balance.map(part => ['decimal', 'fraction'].includes(part.type) ? `<span>${esc(part.value)}</span>` : esc(part.value)).join('');
+  const rankings = merchantRankings(state.workspace, asDate(summary.today), 5);
+  const alerts = spendingAlerts(state.workspace, asDate(summary.today));
   return `<div class="dashboard-grid"><div class="dashboard-main">
     <section class="balance-card" aria-label="Total balance">${svgArt}<div class="balance-top"><span>${icon('wallet', 18)} TOTAL BALANCE</span>${iconButton(state.hidden ? 'Show amounts' : 'Hide amounts', 'privacy', state.hidden ? 'eye-off' : 'eye', `aria-pressed="${state.hidden}"`)}</div>
       <div class="balance-amount">${displayBalance}</div><div class="balance-bottom">${summary.byDate.length ? `<span class="balance-trend">${icon(summary.cashIn >= summary.cashOut ? 'up-right' : 'down-right', 14)} ${signed(summary.cashIn - summary.cashOut, format)}</span><span>net cash flow this month</span>` : '<span>Your balance updates as you add transactions.</span>'}</div></section>
@@ -151,6 +153,8 @@ function overview(state, summary, format) {
       <section class="card safe-card"><div class="safe-top">${badge('shield', 'sage')}<div><h2>Safe to spend</h2><p>Estimated daily allowance</p></div>${iconButton('How the allowance is calculated', 'safe-explainer', 'circle')}</div>
         <div class="safe-amount">${format(summary.safe)}</div><div class="safe-caption">per day for the rest of ${dateLabel(summary.today, { month: 'long' })}</div>
         <div class="safe-foot"><span><i></i> ${summary.remaining} ${summary.remaining === 1 ? 'day' : 'days'} remaining</span><button type="button" data-action="goto" data-page-target="budgets">View plan ${icon('chevron', 13)}</button></div></section>
+      <section class="card alerts-card">${cardHeader('Spending alerts', 'Budget limits and merchant spikes')}${state.hidden ? empty('eye-off', 'Alerts hidden', 'Reveal amounts to view spending alerts.') : spendingAlertsCard(alerts)}</section>
+      <section class="card rankings-card">${cardHeader('Top merchants', 'Highest spend this month')}${state.hidden ? empty('eye-off', 'Rankings hidden', 'Reveal amounts to view merchant rankings.') : merchantRankingsCard(rankings, format)}</section>
       <section class="insight-card"><div class="insight-head">${icon('sparkle', 17)}<span>VAULT INSIGHT</span></div><h2>${nearBill ? 'A little heads-up.' : leading.length ? 'Meet your top category.' : 'Start with the basics.'}</h2><p>${nearBill ? `<strong>${esc(nearBill.name)}</strong> is due ${dateDelta === 0 ? 'today' : dateDelta === 1 ? 'tomorrow' : `on ${dateLabel(nearBill.date)}`} for <strong>${format(nearBill.amount)}</strong>.` : leading.length ? `<strong>${catName(leading[0][0])}</strong> makes up ${percent(leading[0][1], summary.cashOut)}% of this month’s spending.` : 'Add recurring bills to see what’s coming up before you spend.'}</p>
         ${button(nearBill ? 'See upcoming bills' : leading.length ? 'See budgets' : 'Set up a bill', nearBill || leading.length ? 'goto' : 'bill', 'right', 'text-button', `data-page-target="${nearBill ? 'automations' : 'budgets'}"`)}</section>
       <section class="card breakdown">${cardHeader('Spending breakdown', 'This month by category')}
@@ -171,11 +175,16 @@ export function filteredTransactions(state) {
 
 export function transactionList(state, format) {
   const list = filteredTransactions(state);
-  return list.length ? `<p class="result-count">${list.length} ${list.length === 1 ? 'transaction' : 'transactions'}</p><div class="entries">${list.slice(0, state.listLimit).map(item => transactionRow(item, format)).join('')}</div>${list.length > state.listLimit ? `<div class="load-more">${button('Show more', 'more', 'down')}</div>` : ''}` : empty('search', state.workspace.transactions.length ? 'No matches' : 'No transactions yet', state.workspace.transactions.length ? 'Try a different search or clear your filters.' : 'Import a statement or add a transaction to get started.', state.workspace.transactions.length ? button('Clear filters', 'reset-filter') : button('New transaction', 'transaction', 'plus', 'primary'));
+  const selectedSet = state.selectedIds instanceof Set ? state.selectedIds : new Set();
+  const visible = list.slice(0, state.listLimit);
+  const allVisibleSelected = visible.length > 0 && visible.every(item => selectedSet.has(item.id));
+  return list.length
+    ? `<div class="list-toolbar"><p class="result-count">${list.length} ${list.length === 1 ? 'transaction' : 'transactions'}</p>${button(allVisibleSelected ? 'Deselect visible' : 'Select visible', 'select-all', '', 'text-button')}</div>${bulkActionBar(selectedSet.size, Boolean(state.confirmingBulkDelete))}<div class="entries">${visible.map(item => transactionRow(item, format, { selectable: true, selected: selectedSet.has(item.id) })).join('')}</div>${list.length > state.listLimit ? `<div class="load-more">${button('Show more', 'more', 'down')}</div>` : ''}`
+    : empty('search', state.workspace.transactions.length ? 'No matches' : 'No transactions yet', state.workspace.transactions.length ? 'Try a different search or clear your filters.' : 'Import a statement or add a transaction to get started.', state.workspace.transactions.length ? button('Clear filters', 'reset-filter') : button('New transaction', 'transaction', 'plus', 'primary'));
 }
 
 function transactions(state, summary, format) {
-  return `${stats(summary, format, state)}<section class="card table-card">${cardHeader('Transaction history', 'Select an entry to edit it.')}
+  return `${stats(summary, format, state)}<section class="card table-card">${cardHeader('Transaction history', 'Select entries to bulk-delete or click a row to edit.')}
     <div class="table-filters"><label class="search">${icon('search', 18)}${input('search', state.search, 'placeholder="Search transactions…" aria-label="Search transactions"')}</label><select id="category-filter" aria-label="Filter by category"><option value="">All categories</option>${categoryOptions(Object.keys(categories), state.category)}</select>
     <div class="segmented" aria-label="Transaction type">${['all', 'income', 'expenses'].map(type => button(type === 'all' ? 'All' : type[0].toUpperCase() + type.slice(1), 'filter', '', '', `data-filter="${type}" aria-pressed="${state.filter === type}"`)).join('')}</div></div>
     <div id="transaction-list">${transactionList(state, format)}</div></section>`;
