@@ -33,6 +33,7 @@ const state = {
 };
 let saving = false;
 let toastTimer;
+let pendingDebtUpdates = [];
 let importScan;
 let invite;
 
