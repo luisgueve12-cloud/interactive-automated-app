@@ -33,9 +33,9 @@ const state = {
 };
 let saving = false;
 let toastTimer;
-let pendingDebtUpdates = [];
 let importScan;
 let invite;
+let pendingDebtUpdates = [];
 
 export function workspaceInsights(currentState = state) {
   return {
@@ -105,6 +105,7 @@ async function load(user) {
       dialog.close();
     }
     state.selectedIds.clear();
+    pendingDebtUpdates = [];
     Object.assign(state, { search: '', filter: 'all', category: '', extra: 0, strategy: 'avalanche', confirmingBulkDelete: false });
   }
   state.user = user;
@@ -220,10 +221,11 @@ async function importFiles(files) {
   try {
     const { scanFiles } = await import('./importer.js');
     if (!current()) return;
-    const { entries, notices } = await scanFiles(files.slice(0, 10), workspace, { monthFirst }, message => {
+    const { entries, notices, debtUpdates = [] } = await scanFiles(files.slice(0, 10), workspace, { monthFirst }, message => {
       const status = current();
       if (status) status.textContent = message;
     }, scan.signal);
+    pendingDebtUpdates = debtUpdates;
     if (current()) reviewDialog(entries, files.length > 10 ? [...notices, 'Only the first 10 files were read. Import the rest in another batch.'] : notices);
   } catch {
     if (current()) reviewDialog([], ['The reader couldn’t start. Try again or import a CSV file.']);
@@ -237,7 +239,30 @@ async function submitReview(form) {
     return { id: row.dataset.id, name: read('name'), amount, date: read('date'), category: normalizeCategory(read('category'), amount) };
   });
   if (!entries.length) throw new Error('Select at least one transaction to import.');
-  await save(next => next.transactions.push(...entries), `${entries.length} ${entries.length === 1 ? 'transaction' : 'transactions'} imported.`);
+  await save(next => {
+    next.transactions.push(...entries);
+    next.debts = Array.isArray(next.debts) ? next.debts : [];
+    for (const update of pendingDebtUpdates) {
+      if (!update?.name) continue;
+      const idx = next.debts.findIndex(d => String(d.name || '').trim().toLowerCase() === update.name.trim().toLowerCase());
+      const targetBalance = update.statementBalance !== null
+        ? round(Math.max(0, update.statementBalance))
+        : round(Math.max(0, (idx >= 0 ? Number(next.debts[idx].balance) || 0 : 0) + (Number(update.netActivityDelta) || 0)));
+
+      if (idx >= 0) {
+        next.debts[idx] = { ...next.debts[idx], balance: targetBalance };
+      } else {
+        next.debts.push({
+          id: id(),
+          name: update.name,
+          balance: targetBalance,
+          minimum: round(Math.max(25, targetBalance * 0.02)),
+          apr: 21.99,
+        });
+      }
+    }
+    pendingDebtUpdates = [];
+  }, `${entries.length} ${entries.length === 1 ? 'transaction' : 'transactions'} imported & debt updated.`);
   dialog.close();
 }
 
@@ -389,6 +414,7 @@ const actions = {
     if (saving) return;
     await logout();
     state.selectedIds.clear();
+    pendingDebtUpdates = [];
     Object.assign(state, { user: null, workspace: demoWorkspace(), revision: 0, loading: false, loadError: '', search: '', filter: 'all', category: '', extra: 0, strategy: 'avalanche', confirmingBulkDelete: false });
     dialog.close();
     navigate('overview');
@@ -396,6 +422,7 @@ const actions = {
   },
   'reset-demo': () => {
     state.selectedIds.clear();
+    pendingDebtUpdates = [];
     state.workspace = demoWorkspace();
     state.confirmingBulkDelete = false;
     render();
