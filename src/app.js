@@ -1,5 +1,5 @@
 import { acceptInvite, getUser, handleAuthCallback, login, logout, refreshSession, requestPasswordRecovery, signup, updateUser } from '@netlify/identity';
-import { categorize, dayDate, demoWorkspace, emptyWorkspace, guessBills, id, normalizeCategory, round, summarize, validateWorkspace } from './model.js';
+import { categorize, dayDate, demoWorkspace, emptyWorkspace, guessBills, id, merchantRankings, normalizeCategory, round, spendingAlerts, summarize, validateWorkspace } from './model.js';
 import { badge, button, catName, empty, esc, icon, moneyFormatter } from './ui.js';
 import { billRow, challengeItems, filteredTransactions, pages, shell, transactionList } from './views.js';
 import { accountDialog, changeReviewDirection, deleteLabel, directionChange, entityDialog, importDialog, reviewDialog, reviewTally, settingsDialog, showDialog } from './dialogs.js';
@@ -10,11 +10,40 @@ const dialog = document.querySelector('#dialog');
 const toast = document.querySelector('#toast');
 const collections = { transaction: 'transactions', budget: 'budgets', goal: 'goals', bill: 'bills', rule: 'rules', debt: 'debts' };
 const getPage = () => pages.some(([key]) => `#${key}` === location.hash) ? location.hash.slice(1) : 'overview';
-const state = { page: getPage(), workspace: demoWorkspace(), user: null, revision: 0, range: '1M', search: '', filter: 'all', category: '', calendarOffset: 0, calendarDate: '', listLimit: 50, hidden: false, menu: false, extra: 0, strategy: 'avalanche', loading: false, loadError: '' };
+const state = {
+  page: getPage(),
+  workspace: demoWorkspace(),
+  user: null,
+  revision: 0,
+  range: '1M',
+  search: '',
+  filter: 'all',
+  category: '',
+  calendarOffset: 0,
+  calendarDate: '',
+  listLimit: 50,
+  hidden: false,
+  menu: false,
+  extra: 0,
+  strategy: 'avalanche',
+  loading: false,
+  loadError: '',
+  selectedIds: new Set(),
+  confirmingBulkDelete: false,
+};
 let saving = false;
 let toastTimer;
 let importScan;
 let invite;
+
+export function workspaceInsights(currentState = state) {
+  return {
+    rankings: merchantRankings(currentState.workspace),
+    alerts: spendingAlerts(currentState.workspace),
+    selectedIds: currentState.selectedIds,
+    confirmingBulkDelete: currentState.confirmingBulkDelete,
+  };
+}
 
 function render() {
   app.innerHTML = shell(state);
@@ -33,6 +62,7 @@ function navigate(page, updateHistory = true) {
   if (updateHistory && location.hash !== `#${page}`) history.pushState(null, '', `#${page}`);
   state.page = page;
   state.menu = false;
+  state.confirmingBulkDelete = false;
   render();
   window.scrollTo({ top: 0, behavior: 'instant' });
   document.querySelector('#main')?.focus({ preventScroll: true });
@@ -41,6 +71,7 @@ function navigate(page, updateHistory = true) {
 function setFilter(reset = false) {
   if (reset) { state.search = ''; state.filter = 'all'; state.category = ''; }
   state.listLimit = 50;
+  state.confirmingBulkDelete = false;
   const list = document.querySelector('#transaction-list');
   if (list && !reset) list.innerHTML = transactionList(state, moneyFormatter(state.workspace.currency, state.hidden));
   else render();
@@ -72,7 +103,8 @@ async function load(user) {
       importScan?.abort();
       dialog.close();
     }
-    Object.assign(state, { search: '', filter: 'all', category: '', extra: 0, strategy: 'avalanche' });
+    state.selectedIds.clear();
+    Object.assign(state, { search: '', filter: 'all', category: '', extra: 0, strategy: 'avalanche', confirmingBulkDelete: false });
   }
   state.user = user;
   state.workspace = emptyWorkspace();
@@ -107,6 +139,11 @@ async function save(updater, message) {
       state.revision = data.revision;
     }
     state.workspace = next;
+    const validIds = new Set(next.transactions.map(tx => tx.id));
+    for (const selectedId of [...state.selectedIds]) {
+      if (!validIds.has(selectedId)) state.selectedIds.delete(selectedId);
+    }
+    state.confirmingBulkDelete = false;
     render();
     notify(message);
   } finally { saving = false; }
@@ -267,7 +304,7 @@ async function restoreBackup(form) {
   dialog.close();
 }
 
-const restricted = new Set([...Object.keys(collections), 'import', 'settings', 'report', 'export-csv', 'backup', 'restore', 'reminders']);
+const restricted = new Set([...Object.keys(collections), 'import', 'settings', 'report', 'export-csv', 'backup', 'restore', 'reminders', 'toggle-select', 'select-all', 'clear-selection', 'request-bulk-delete', 'confirm-bulk-delete']);
 
 const actions = {
   menu: () => {
@@ -300,6 +337,45 @@ const actions = {
   filter: control => { state.filter = control.dataset.filter; setFilter(); document.querySelectorAll('[data-filter]').forEach(item => item.setAttribute('aria-pressed', item === control)); },
   more: () => { state.listLimit += 50; document.querySelector('#transaction-list').innerHTML = transactionList(state, moneyFormatter(state.workspace.currency, state.hidden)); },
   'reset-filter': () => setFilter(true),
+  'toggle-select': control => {
+    const targetId = control.dataset.id;
+    if (!targetId) return;
+    if (state.selectedIds.has(targetId)) state.selectedIds.delete(targetId);
+    else state.selectedIds.add(targetId);
+    state.confirmingBulkDelete = false;
+    render();
+  },
+  'select-all': () => {
+    const visible = filteredTransactions(state);
+    const allSelected = visible.length > 0 && visible.every(item => state.selectedIds.has(item.id));
+    if (allSelected) visible.forEach(item => state.selectedIds.delete(item.id));
+    else visible.forEach(item => state.selectedIds.add(item.id));
+    state.confirmingBulkDelete = false;
+    render();
+  },
+  'clear-selection': () => {
+    state.selectedIds.clear();
+    state.confirmingBulkDelete = false;
+    render();
+  },
+  'request-bulk-delete': () => {
+    if (!state.selectedIds.size) return;
+    state.confirmingBulkDelete = true;
+    render();
+  },
+  'confirm-bulk-delete': async () => {
+    if (!state.selectedIds.size) return;
+    const count = state.selectedIds.size;
+    const idsToDelete = new Set(state.selectedIds);
+    await save(
+      next => {
+        next.transactions = next.transactions.filter(item => !idsToDelete.has(item.id));
+      },
+      `Deleted ${count} ${count === 1 ? 'transaction' : 'transactions'}.`
+    );
+    state.selectedIds.clear();
+    render();
+  },
   direction: control => directionChange(control.dataset.direction),
   settings: () => settingsDialog(state),
   account: () => accountDialog(), signup: () => accountDialog('signup'), recover: () => accountDialog('request'),
@@ -311,12 +387,20 @@ const actions = {
   logout: async () => {
     if (saving) return;
     await logout();
-    Object.assign(state, { user: null, workspace: demoWorkspace(), revision: 0, loading: false, loadError: '', search: '', filter: 'all', category: '', extra: 0, strategy: 'avalanche' });
+    state.selectedIds.clear();
+    Object.assign(state, { user: null, workspace: demoWorkspace(), revision: 0, loading: false, loadError: '', search: '', filter: 'all', category: '', extra: 0, strategy: 'avalanche', confirmingBulkDelete: false });
     dialog.close();
     navigate('overview');
     notify('You’re signed out.');
   },
-  'reset-demo': () => { state.workspace = demoWorkspace(); render(); dialog.close(); notify('Demo reset.'); },
+  'reset-demo': () => {
+    state.selectedIds.clear();
+    state.workspace = demoWorkspace();
+    state.confirmingBulkDelete = false;
+    render();
+    dialog.close();
+    notify('Demo reset.');
+  },
   import: () => importDialog(),
   sample: () => download('vault-sample.csv', `date,description,amount\n${dayDate()},Saturday Coffee,-5.75\n${dayDate()},Sample Payroll,1265.42\n`, 'text/csv;charset=utf-8'),
   'export-csv': exportCSV, report: exportReport,
