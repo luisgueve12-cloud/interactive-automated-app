@@ -49,12 +49,61 @@ export const empty = (glyph, title, body, action = '') => `<div class="empty">${
 export const cardHeader = (title, subtitle = '', extra = '') => `<div class="card-head"><div><h2>${title}</h2>${subtitle ? `<p>${subtitle}</p>` : ''}</div>${extra}</div>`;
 export const initials = user => (user?.name || user?.email || 'Vault Guest').trim().split(/[ @._-]+/).filter(Boolean).slice(0, 2).map(word => word[0].toUpperCase()).join('') || 'V';
 
-export function transactionRow(item, format) {
+export function transactionRow(item, format, { selectable = false, selected = false } = {}) {
   const sign = item.amount > 0 ? '+' : '−';
-  return `<button type="button" class="entry-row" data-action="transaction" data-id="${esc(item.id)}">
-    ${catIcon(item.category)}<span class="entry-name"><strong>${esc(item.name)}</strong><small>${catName(item.category)}</small></span>
-    <span class="entry-date">${dateLabel(item.date)}</span><strong class="entry-amount ${item.amount > 0 ? 'positive' : ''}">${sign}${format(Math.abs(item.amount))}</strong>
-  </button>`;
+  const checkbox = selectable
+    ? `<input type="checkbox" class="row-select" data-action="toggle-select" data-id="${esc(item.id)}" aria-label="Select ${esc(item.name)}" ${selected ? 'checked' : ''}>`
+    : '';
+  return `<div class="entry-row ${selected ? 'is-selected' : ''}" data-id="${esc(item.id)}">
+    ${checkbox}
+    <button type="button" class="entry-row-main" data-action="transaction" data-id="${esc(item.id)}">
+      ${catIcon(item.category)}<span class="entry-name"><strong>${esc(item.name)}</strong><small>${catName(item.category)}</small></span>
+      <span class="entry-date">${dateLabel(item.date)}</span><strong class="entry-amount ${item.amount > 0 ? 'positive' : ''}">${sign}${format(Math.abs(item.amount))}</strong>
+    </button>
+  </div>`;
+}
+
+export function bulkActionBar(selectedCount, confirmingDelete = false) {
+  if (!selectedCount) return '';
+  return `<div class="bulk-bar" role="region" aria-label="Bulk actions">
+    <span><strong>${selectedCount}</strong> selected</span>
+    <div class="bulk-actions">
+      ${button('Clear', 'clear-selection', 'close', 'ghost')}
+      ${confirmingDelete
+        ? button(`Confirm delete (${selectedCount})`, 'confirm-bulk-delete', 'check', 'danger')
+        : button('Delete selected', 'request-bulk-delete', 'close', 'danger')}
+    </div>
+  </div>`;
+}
+
+export function merchantRankingsCard(rankings = [], format) {
+  if (!rankings.length) {
+    return empty('trend', 'No merchant spending yet', 'Import a statement or add expenses to rank top merchants.');
+  }
+  return `<div class="ranking-list">${rankings.map(item => `
+    <div class="list-row ranking-row">
+      <span class="rank-badge">#${item.rank}</span>
+      ${catIcon(item.category)}
+      <div class="ranking-meta">
+        <strong>${esc(item.name)}</strong>
+        <small>${catName(item.category)} · ${item.count} ${item.count === 1 ? 'visit' : 'visits'} · ${item.share}%</small>
+      </div>
+      <strong>${format(item.total)}</strong>
+    </div>
+  `).join('')}</div>`;
+}
+
+export function spendingAlertsCard(alerts = []) {
+  if (!alerts.length) {
+    return `<div class="alert-item healthy">${badge('shield', 'sage')}<div><strong>Spending looks on track</strong><small>No budget overages or unusual merchant spikes detected.</small></div></div>`;
+  }
+  return `<div class="alert-list">${alerts.map(alert => {
+    const tone = alert.level === 'high' ? 'rose' : 'sand';
+    return `<div class="alert-item ${tone}">
+      ${badge('bell', tone)}
+      <div><strong>${esc(alert.title)}</strong><small>${esc(alert.message)}</small></div>
+    </div>`;
+  }).join('')}</div>`;
 }
 
 export function goalCard(item, format) {
