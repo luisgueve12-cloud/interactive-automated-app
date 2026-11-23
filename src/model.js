@@ -16,8 +16,8 @@ export const dateLabel = (value, options = { month: 'short', day: 'numeric' }) =
 export const validDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(+asDate(value)) && dayDate(asDate(value)) === value;
 export const round = amount => Math.round((amount + Number.EPSILON) * 100) / 100;
 export const id = () => globalThis.crypto.randomUUID();
-export const keyFor = entry => `${entry.date}|${entry.name.trim().toLowerCase().replace(/\s+/g, ' ')}|${Math.round(entry.amount * 100)}`;
-export const total = (items, field = 'amount') => round(items.reduce((sum, item) => sum + item[field], 0));
+export const keyFor = entry => `${entry.date}|${String(entry.name || '').trim().toLowerCase().replace(/\s+/g, ' ')}|${Math.round(entry.amount * 100)}`;
+export const total = (items, field = 'amount') => round(items.reduce((sum, item) => sum + Number(item[field] || 0), 0));
 export const percent = (part, whole) => whole > 0 ? Math.max(0, Math.round(part / whole * 100)) : 0;
 export const normalizeCategory = (category, amount) => (amount > 0 ? incomeCategories : spendCategories).includes(category) ? category : (amount > 0 ? 'other_income' : 'other');
 
@@ -40,20 +40,32 @@ export function validateWorkspace(data) {
 }
 
 const suggestions = {
-  housing: /rent|mortgage|landlord/, groceries: /market|grocer|aldi|trader joe|kroger|safeway/, food: /coffee|restaurant|dining|pizza|cafe|bakery|taco|deli/, transport: /uber|lyft|metro|fuel|shell|parking|transit/, bills: /internet|electric|utility|water bill|phone bill|mobile plan/, shopping: /amazon|target|store|outfitters/, health: /pharma|medical|fitness|gym|dental/, fun: /netflix|spotify|cinema|hulu|theatre|youtube|museum/,
-  salary: /payroll|salary|direct deposit/, freelance: /invoice|freelance|contractor/, refund: /refund|rebate|return/, investment: /dividend|interest/, transfer: /transfer/,
+  housing: /rent|mortgage|landlord|hoa|lease/,
+  groceries: /market|grocer|aldi|trader joe|kroger|safeway|publix|heb|costco|whole foods|sprouts|food lion|wegmans/,
+  food: /coffee|restaurant|dining|pizza|cafe|bakery|taco|deli|starbucks|dunkin|chipotle|mcdonald|wendy|burger|sushi|doordash|uber\s*eats|grubhub|bar|grill/,
+  transport: /uber|lyft|metro|fuel|shell|parking|transit|gas|chevron|exxon|bp|mobil|amtrak|flight|airline|toll|ezpass/,
+  bills: /internet|electric|utility|water bill|phone bill|mobile plan|verizon|at&t|t-mobile|comcast|xfinity|duke energy|coned|insurance/,
+  shopping: /amazon|target|store|outfitters|walmart|best buy|apple store|ikea|home depot|lowes|marshalls|tj\s*maxx|nordstrom/,
+  health: /pharma|medical|fitness|gym|dental|cvs|walgreens|clinic|doctor|hospital|vision|therapy/,
+  fun: /netflix|spotify|cinema|hulu|theatre|youtube|museum|disney|hbo|steam|playstation|xbox|ticket|concert|game/,
+  salary: /payroll|salary|direct deposit|wages| paycheck/,
+  freelance: /invoice|freelance|contractor|client|retainer|consulting/,
+  refund: /refund|rebate|return|cashback|reimbursement/,
+  investment: /dividend|interest|yield|brokerage|fidelity|vanguard|schwab/,
+  transfer: /transfer|venmo|zelle|cash\s*app|wise/,
 };
 
 export function categorize(name, amount, rules = []) {
-  const merchant = name.toLowerCase();
+  const merchant = String(name || '').toLowerCase();
   const options = amount > 0 ? incomeCategories : spendCategories;
-  const rule = rules.find(item => item.enabled && options.includes(item.category) && merchant.includes(item.name.toLowerCase()));
+  const safeRules = Array.isArray(rules) ? rules : [];
+  const rule = safeRules.find(item => item && item.enabled && options.includes(item.category) && typeof item.name === 'string' && merchant.includes(item.name.toLowerCase()));
   return rule?.category || options.find(category => suggestions[category]?.test(merchant)) || options.at(-1);
 }
 
 export function upcoming(bills, now = new Date()) {
   const today = dayDate(now);
-  return bills.map(bill => {
+  return (Array.isArray(bills) ? bills : []).map(bill => {
     const due = offset => {
       const start = new Date(now.getFullYear(), now.getMonth() + offset, 1, 12);
       const last = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate();
@@ -68,20 +80,110 @@ export function summarize(workspace, now = new Date()) {
   const today = dayDate(now);
   const month = today.slice(0, 7);
   const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-  const byDate = workspace.transactions.filter(item => item.date <= today).sort((first, second) => second.date.localeCompare(first.date));
+  const txList = Array.isArray(workspace?.transactions) ? workspace.transactions : [];
+  const byDate = txList.filter(item => item.date <= today).sort((first, second) => second.date.localeCompare(first.date));
   const entries = byDate.filter(item => item.date.startsWith(month));
   const previous = dayDate(new Date(now.getFullYear(), now.getMonth() - 1, 1)).slice(0, 7);
   const lastMonth = byDate.filter(item => item.date.startsWith(previous) && Number(item.date.slice(-2)) <= now.getDate());
   const income = list => total(list.filter(item => item.amount > 0));
   const expense = list => Math.abs(total(list.filter(item => item.amount < 0)));
-  const due = upcoming(workspace.bills, now);
+  const due = upcoming(workspace?.bills, now);
   const expenseByCategory = Object.fromEntries(spendCategories.map(category => [category, expense(entries.filter(item => item.category === category))]));
   const reserved = total(due.filter(item => item.date.startsWith(month)));
-  const goalBalance = total(workspace.goals, 'saved');
-  const balance = round(workspace.opening + total(byDate));
+  const goalBalance = total(workspace?.goals || [], 'saved');
+  const balance = round(Number(workspace?.opening || 0) + total(byDate));
   const remaining = lastDay - now.getDate() + 1;
   const safe = round(Math.max(0, balance - goalBalance - reserved) / remaining);
   return { balance, month, today, byDate, entries, previous, cashIn: income(entries), cashOut: expense(entries), previousIncome: income(lastMonth), previousSpend: expense(lastMonth), goalBalance, expenseByCategory, due, reserved, safe, remaining };
+}
+
+export function merchantRankings(workspace, now = new Date(), limit = 10) {
+  const summary = summarize(workspace, now);
+  const map = new Map();
+  for (const item of summary.entries.filter(entry => entry.amount < 0)) {
+    const key = item.name.trim().toLowerCase();
+    const spent = Math.abs(item.amount);
+    const current = map.get(key) || {
+      name: item.name.trim(),
+      category: item.category,
+      total: 0,
+      count: 0,
+      lastDate: item.date,
+    };
+    current.total = round(current.total + spent);
+    current.count += 1;
+    if (item.date > current.lastDate) {
+      current.lastDate = item.date;
+      current.category = item.category;
+    }
+    map.set(key, current);
+  }
+  const totalSpend = summary.cashOut || 0;
+  return [...map.values()]
+    .sort((a, b) => b.total - a.total)
+    .slice(0, limit)
+    .map((entry, index) => ({
+      ...entry,
+      rank: index + 1,
+      share: percent(entry.total, totalSpend),
+    }));
+}
+
+export function spendingAlerts(workspace, now = new Date()) {
+  const summary = summarize(workspace, now);
+  const alerts = [];
+
+  // 1. Budget threshold / over-budget alerts
+  for (const budget of Array.isArray(workspace?.budgets) ? workspace.budgets : []) {
+    const spent = summary.expenseByCategory[budget.id] || 0;
+    const pct = percent(spent, budget.amount);
+    const label = categories[budget.id]?.[0] || budget.id;
+    if (spent > budget.amount) {
+      alerts.push({
+        id: `budget-over-${budget.id}`,
+        level: 'high',
+        title: `${label} over budget`,
+        message: `Spent $${spent.toFixed(2)} of $${budget.amount.toFixed(2)} (${pct}%) this month.`,
+      });
+    } else if (pct >= 80) {
+      alerts.push({
+        id: `budget-warn-${budget.id}`,
+        level: 'medium',
+        title: `${label} at ${pct}% of budget`,
+        message: `$${round(budget.amount - spent).toFixed(2)} left in ${label} for the month.`,
+      });
+    }
+  }
+
+  // 2. Merchant spend spikes vs prior month
+  const currentMerchantTotals = new Map();
+  const prevMerchantTotals = new Map();
+  for (const item of summary.entries.filter(entry => entry.amount < 0)) {
+    const key = item.name.trim().toLowerCase();
+    currentMerchantTotals.set(key, {
+      name: item.name.trim(),
+      amount: round((currentMerchantTotals.get(key)?.amount || 0) + Math.abs(item.amount)),
+    });
+  }
+  const prevEntries = summary.byDate.filter(item => item.date.startsWith(summary.previous) && item.amount < 0);
+  for (const item of prevEntries) {
+    const key = item.name.trim().toLowerCase();
+    prevMerchantTotals.set(key, round((prevMerchantTotals.get(key)?.amount || 0) + Math.abs(item.amount)));
+  }
+
+  for (const [key, curr] of currentMerchantTotals.entries()) {
+    const prev = prevMerchantTotals.get(key)?.amount || 0;
+    if (prev >= 25 && curr.amount >= prev * 1.4 && curr.amount - prev >= 20) {
+      alerts.push({
+        id: `merchant-spike-${key}`,
+        level: 'medium',
+        title: `Higher spend at ${curr.name}`,
+        message: `$${curr.amount.toFixed(2)} so far vs. $${prev.toFixed(2)} last month.`,
+      });
+    }
+  }
+
+  return alerts;
 }
 
 export function guessBills(workspace) {
