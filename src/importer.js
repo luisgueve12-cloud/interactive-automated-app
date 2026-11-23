@@ -1,491 +1,337 @@
-import Papa from 'papaparse';
-import { categorize, dayDate, id, keyFor, round, validDate } from './model.js';
+import { categorize, id, normalizeCategory, round } from './model.js';
 
-class ImportReadError extends Error {}
+const CREDIT_CARD_SIGNALS = [
+  /\bcredit\s*card\b/i,
+  /\bstatement\s*balance\b/i,
+  /\bminimum\s*payment\s*(due)?\b/i,
+  /\bcredit\s*limit\b/i,
+  /\bnew\s*balance\b/i,
+  /\bprevious\s*balance\b/i,
+  /\bapr\b/i,
+  /\bautopay\b/i,
+  /\bpayment\s*[-–—]?\s*thank\s*you\b/i,
+  /\bcard\s*ending\s*(in)?\s*\d{4}\b/i,
+  /\b(visa|mastercard|amex|american\s*express|discover)\b/i,
+];
 
-const keys = {
-  date: ['date', 'day', 'transactiondate', 'postingdate', 'posteddate', 'valuedate', 'completeddate', 'fecha'],
-  name: ['description', 'merchant', 'payee', 'name', 'memo', 'transaction', 'details', 'narrative', 'descripcion', 'concepto'],
-  amount: ['amount', 'transactionamount', 'netamount', 'total', 'monto', 'importe'],
-  credit: ['credit', 'credits', 'deposit', 'deposits', 'paidin', 'moneyin', 'creditamount', 'abono'],
-  debit: ['debit', 'debits', 'withdrawal', 'withdrawals', 'paidout', 'moneyout', 'debitamount', 'cargo'],
-  type: ['type', 'direction', 'creditdebit', 'transactiontype', 'drcr'],
-};
+const CHECKING_SIGNALS = [
+  /\bchecking\b/i,
+  /\bshare\s*draft\b/i,
+  /\bbeginning\s*balance\b/i,
+  /\bending\s*balance\b/i,
+  /\bopening\s*balance\b/i,
+  /\bclosing\s*balance\b/i,
+  /\bdirect\s*dep(osit)?\b/i,
+  /\bpayroll\b/i,
+  /\bach\s*(credit|debit)\b/i,
+  /\boverdraft\b/i,
+  /\bavailable\s*balance\b/i,
+];
 
-const MONTH_NAMES = {
-  jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
-  jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
-};
+const KNOWN_CARD_PATTERNS = [
+  { label: 'American Express', regex: /\b(american\s*express|amex|blue\s*cash|gold\s*card|platinum\s*card)\b/i },
+  { label: 'Chase Card', regex: /\b(chase|sapphire|freedom\s*(unlimited|flex)?|slate)\b/i },
+  { label: 'Capital One', regex: /\b(capital\s*one|quicksilver|savor|venture)\b/i },
+  { label: 'Discover Card', regex: /\bdiscover(\s*it)?\b/i },
+  { label: 'Citi Card', regex: /\b(citi|citibank|double\s*cash|custom\s*cash)\b/i },
+  { label: 'Apple Card', regex: /\bapple\s*card\b/i },
+  { label: 'Wells Fargo Card', regex: /\b(wells\s*fargo|active\s*cash|autograph)\b/i },
+  { label: 'Bank of America Card', regex: /\b(bank\s*of\s*america|bofa|customized\s*cash)\b/i },
+];
 
-function cleanMerchantName(rawName) {
-  return String(rawName || '')
-    .replace(/^'(?=[=+\-@\t\r])/, '')
-    .replace(/\b(?:POS|DEBIT|PURCHASE|CARD|AUTH|PENDING|CHECKCARD)\b\s*#?\d*/gi, ' ')
-    .replace(/^(?:SQ\s*\*|TST\s*\*|PAYPAL\s*\*|SP\s*\*|APPLEPAY\s+|GOOGLE\s*\*)\s*/i, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim()
-    .slice(0, 100);
+const PAYMENT_DESCRIPTION_PATTERNS = [
+  /\b(payment\s*thank\s*you|autopay|auto\s*pay|online\s*payment|mobile\s*payment|bill\s*pay(ment)?|card\s*payment|payment\s*received|thank\s*you\s*payment)\b/i,
+];
+
+const INCOME_DESCRIPTION_PATTERNS = [
+  /\b(direct\s*dep(osit)?|payroll|paycheck|salary|wage|deposit|refund|cashback|rebate|dividend|interest\s*earned|transfer\s*from)\b/i,
+];
+
+export function detectAccountType(sampleText = '', rows = []) {
+  const combined = `${sampleText}\n${rows.map(r => (Array.isArray(r) ? r.join(' ') : String(r))).join('\n')}`;
+  let ccScore = 0;
+  let chkScore = 0;
+
+  for (const pattern of CREDIT_CARD_SIGNALS) {
+    if (pattern.test(combined)) ccScore += 2;
+  }
+  for (const pattern of CHECKING_SIGNALS) {
+    if (pattern.test(combined)) chkScore += 2;
+  }
+
+  const lower = combined.toLowerCase();
+  if (lower.includes('payment') && (lower.includes('balance') || lower.includes('statement'))) {
+    ccScore += 1;
+  }
+  if (lower.includes('direct deposit') || lower.includes('payroll')) {
+    chkScore += 2;
+  }
+
+  if (ccScore > chkScore) return 'credit_card';
+  if (chkScore > ccScore) return 'checking';
+  return 'unknown';
 }
 
-function readDate(value, fallbackYear = new Date().getFullYear(), monthFirst = true) {
-  const text = String(value || '').trim();
-  if (!text) return '';
-  const defaultYear = fallbackYear || new Date().getFullYear();
+export function detectCardName(text = '', debts = [], fileName = '') {
+  const haystack = `${fileName}\n${text}`;
 
-  const iso = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:\s|T|$)/);
-  if (iso) {
-    const date = `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
-    return validDate(date) ? date : '';
-  }
-
-  const pair = text.match(/^(\d{1,2})[-/.](\d{1,2})(?:[-/.](\d{2}|\d{4}))?$/);
-  if (pair) {
-    let year = pair[3] || String(defaultYear);
-    if (year.length === 2) year = `20${year}`;
-    const first = Number(pair[1]);
-    const second = Number(pair[2]);
-    let month = monthFirst ? first : second;
-    let day = monthFirst ? second : first;
-
-    // Auto-disambiguate if one side is > 12
-    if (month > 12 && day <= 12) {
-      [month, day] = [day, month];
+  // 1. Check if any existing debt account name matches in the statement
+  for (const debt of debts) {
+    const cleanName = String(debt?.name || '').trim();
+    if (cleanName.length >= 3) {
+      const escaped = cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`\\b${escaped}\\b`, 'i').test(haystack)) {
+        return cleanName;
+      }
     }
-
-    const date = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    return validDate(date) ? date : '';
   }
 
-  const named = text.match(/^([a-z]{3,9})\s+(\d{1,2})(?:,?\s+(\d{2}|\d{4}))?$/i);
-  if (named) {
-    const month = MONTH_NAMES[named[1].slice(0, 3).toLowerCase()];
-    if (!month) return '';
-    let year = named[3] || String(defaultYear);
-    if (year.length === 2) year = `20${year}`;
-    const date = `${year}-${String(month).padStart(2, '0')}-${named[2].padStart(2, '0')}`;
-    return validDate(date) ? date : '';
+  // 2. Check known card brands/products
+  let baseLabel = '';
+  for (const item of KNOWN_CARD_PATTERNS) {
+    if (item.regex.test(haystack)) {
+      baseLabel = item.label;
+      break;
+    }
+  }
+
+  // 3. Extract ending digits if present (e.g., "ending in 4821" or "••4821")
+  const last4Match = haystack.match(/(?:card\s*(?:ending\s*(?:in)?|number)?|acct\s*(?:ending\s*(?:in)?|#)?|[•*x]{2,})\s*(\d{4})\b/i);
+  const last4 = last4Match ? ` ••${last4Match[1]}` : '';
+
+  if (baseLabel) return `${baseLabel}${last4}`;
+  if (last4) return `Credit Card${last4}`;
+  return 'Credit Card';
+}
+
+function extractStatementBalance(text = '') {
+  const patterns = [
+    /(?:new\s*balance|statement\s*balance|current\s*balance|ending\s*balance)\s*[:\-]?\s*\$?\s*([\d,]+\.\d{2})/i,
+  ];
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (m) {
+      const val = Number(m[1].replace(/,/g, ''));
+      if (Number.isFinite(val) && val >= 0) return round(val);
+    }
+  }
+  return null;
+}
+
+function parseDate(raw, monthFirst = true) {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return '';
+
+  const isoMatch = cleaned.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (isoMatch) {
+    const [, y, m, d] = isoMatch;
+    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  }
+
+  const slashMatch = cleaned.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})$/);
+  if (slashMatch) {
+    let [, first, second, year] = slashMatch;
+    if (year.length === 2) year = Number(year) >= 70 ? `19${year}` : `20${year}`;
+    const month = monthFirst ? first : second;
+    const day = monthFirst ? second : first;
+    const mNum = Number(month);
+    const dNum = Number(day);
+    if (mNum >= 1 && mNum <= 12 && dNum >= 1 && dNum <= 31) {
+      return `${year}-${String(mNum).padStart(2, '0')}-${String(dNum).padStart(2, '0')}`;
+    }
+  }
+
+  const parsed = new Date(cleaned);
+  if (!Number.isNaN(parsed.getTime())) {
+    const y = parsed.getFullYear();
+    const m = String(parsed.getMonth() + 1).padStart(2, '0');
+    const d = String(parsed.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
   }
 
   return '';
 }
 
-function readAmount(value) {
-  const raw = String(value ?? '').trim().replace(/[−–—]/g, '-');
-  if (!raw) return NaN;
+function parseAmount(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : NaN;
+  const str = String(raw || '').trim();
+  if (!str) return NaN;
+  const isParenNegative = /^\(.*\)$/.test(str);
+  const hasMinus = /-/.test(str) || /\b(dr|debit)\b/i.test(str);
+  const hasPlus = /\b(cr|credit)\b/i.test(str);
+  const numeric = Number(str.replace(/[^0-9.]/g, ''));
+  if (!Number.isFinite(numeric)) return NaN;
+  if (isParenNegative || (hasMinus && !hasPlus)) return -Math.abs(numeric);
+  return numeric;
+}
 
-  const isNegative =
-    /^\s*\(/.test(raw) ||
-    /^\s*-/.test(raw) ||
-    /-\s*$/.test(raw) ||
-    /\bDR\b/i.test(raw);
+function normalizeEntry(rawName, rawAmount, rawDate, accountType, accountLabel, rules, monthFirst) {
+  const name = String(rawName || '').replace(/\s+/g, ' ').trim();
+  const date = parseDate(rawDate, monthFirst);
+  let amount = parseAmount(rawAmount);
+  if (!name || !date || !Number.isFinite(amount) || amount === 0) return null;
 
-  const isPositive = /^\s*\+/.test(raw) || /\bCR\b/i.test(raw);
+  const isPayment = PAYMENT_DESCRIPTION_PATTERNS.some(p => p.test(name));
+  const isIncomeKeyword = INCOME_DESCRIPTION_PATTERNS.some(p => p.test(name));
 
-  let cleaned = raw
-    .replace(/\b(?:USD|EUR|GBP|CAD|MXN|COP|BRL|CR|DR)\b/gi, '')
-    .replace(/[$€£¥+\-\s()]/g, '');
-
-  if (!cleaned) return NaN;
-
-  // Handle comma decimal (e.g. 1.234,56) vs comma thousands (e.g. 1,234.56)
-  if (/,\d{1,2}$/.test(cleaned) && !/\.\d{1,2}$/.test(cleaned)) {
-    cleaned = cleaned.replaceAll('.', '').replace(',', '.');
-  } else {
-    cleaned = cleaned.replaceAll(',', '');
+  if (accountType === 'credit_card') {
+    if (isPayment) {
+      amount = Math.abs(amount);
+    } else if (amount > 0 && !isIncomeKeyword) {
+      amount = -Math.abs(amount);
+    }
+  } else if (accountType === 'checking') {
+    if (isIncomeKeyword && !isPayment && amount < 0) {
+      amount = Math.abs(amount);
+    } else if (!isIncomeKeyword && !isPayment && amount > 0 && /\b(debit|pos|purchase|withdrawal|fee)\b/i.test(name)) {
+      amount = -Math.abs(amount);
+    }
   }
 
-  if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) return NaN;
-
-  const numeric = Number(cleaned);
-  if (!Number.isFinite(numeric)) return NaN;
-
-  if (isNegative && !isPositive) return round(-numeric);
-  return round(numeric);
+  amount = round(amount);
+  const category = normalizeCategory(categorize(name, amount, rules), amount);
+  return {
+    id: id(),
+    name: accountType === 'credit_card' && accountLabel ? `${name} (${accountLabel})` : name,
+    amount,
+    date,
+    category,
+    sourceAccountType: accountType,
+    accountLabel: accountLabel || '',
+    isCardPayment: accountType === 'credit_card' && isPayment,
+  };
 }
 
-function fromCSV(text, settings = {}) {
-  const monthFirst = settings?.monthFirst !== false;
-  const fallbackYear = new Date().getFullYear();
-  const { data } = Papa.parse(text, {
-    header: true,
-    skipEmptyLines: 'greedy',
-    transformHeader: header =>
-      String(header || '')
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/[^a-z0-9]/g, ''),
-  });
-
-  return data.map(row => {
-    const get = name =>
-      keys[name]
-        .map(key => row[key])
-        .find(value => value != null && String(value).trim() !== '');
-
-    const debit = readAmount(get('debit'));
-    const credit = readAmount(get('credit'));
-    const type = String(get('type') || '').toLowerCase().trim();
-    let amount = readAmount(get('amount'));
-
-    if ((Number.isFinite(debit) && debit !== 0) || (Number.isFinite(credit) && credit !== 0)) {
-      amount = round((Math.abs(Number.isFinite(credit) ? credit : 0)) - (Math.abs(Number.isFinite(debit) ? debit : 0)));
-    } else if (Number.isFinite(amount)) {
-      if (/\b(debit|withdraw|withdrawal|expense|purchase|payment|dr)\b/.test(type)) {
-        amount = -Math.abs(amount);
-      } else if (/\b(credit|deposit|income|refund|cr)\b/.test(type)) {
-        amount = Math.abs(amount);
+function splitDelimitedLine(line, delimiter) {
+  const result = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
       }
+    } else if (ch === delimiter && !inQuotes) {
+      result.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
     }
-
-    return {
-      date: readDate(get('date'), fallbackYear, monthFirst),
-      name: cleanMerchantName(get('name')),
-      amount,
-    };
-  });
+  }
+  result.push(current.trim());
+  return result;
 }
 
-function fromStatement(text, settings = {}, receipt = false) {
-  const monthFirst = settings?.monthFirst !== false;
-  const year = text.match(/\b(20\d{2})\b/)?.[1] || String(new Date().getFullYear());
-  const datePattern = '(?:\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}|\\d{1,2}[-/.]\\d{1,2}(?:[-/.]\\d{2,4})?|[A-Za-z]{3,9}\\s+\\d{1,2}(?:,?\\s+20\\d{2})?)';
-  const linePattern = new RegExp(`^(${datePattern})\\s+(.*)$`, 'i');
-  const amountsPattern = /(?:[+\-−–]\s*)?(?:\(\s*)?(?:[$€£]\s*)?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?(?:\s*\))?(?:\s*[CD]R\b)?[+\-−–]?/gi;
+function parseDelimitedText(text, accountType, accountLabel, rules, monthFirst) {
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (!lines.length) return [];
 
-  const lines = String(text || '')
-    .split(/\r?\n/)
-    .map(line => line.replace(/\s{2,}/g, ' ').trim())
-    .filter(Boolean);
+  const sampleLine = lines.find(l => l.includes(',') || l.includes('\t')) || lines[0];
+  const delimiter = sampleLine.includes('\t') && !sampleLine.includes(',') ? '\t' : ',';
+  const rows = lines.map(l => splitDelimitedLine(l, delimiter));
 
   const entries = [];
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    const matched = line.match(linePattern);
-    if (!matched) continue;
-
-    const [, rawDate, rest] = matched;
-    const parsedDate = readDate(rawDate, year, monthFirst);
-    if (!parsedDate) continue;
-
-    // Look ahead one line if no amount is on the same line as the date
-    let details = rest;
-    const sameLineMatches = [...details.matchAll(amountsPattern)].filter(m => /\d/.test(m[0]));
-    if (!sameLineMatches.length && i + 1 < lines.length && !linePattern.test(lines[i + 1])) {
-      const nextMatches = [...lines[i + 1].matchAll(amountsPattern)].filter(m => /\d/.test(m[0]));
-      if (nextMatches.length) {
-        details = `${details} ${lines[i + 1]}`;
-        i += 1;
-      }
-    }
-
-    const values = [...details.matchAll(amountsPattern)].filter(m => /\d/.test(m[0]));
-    if (!values.length) continue;
-
-    // Use the first transaction amount before any trailing balance column
-    const chosen = values[0];
-    const rawName = details.slice(0, chosen.index).trim();
-    const name = cleanMerchantName(rawName);
-
-    if (
-      !name ||
-      /(?:opening|closing|beginning|ending|available|previous|new)\s+balance|total\s+(?:payments|deposits|purchases|withdrawals|credits|debits)|subtotal|statement\s+period/i.test(name)
-    ) {
+  for (const cols of rows) {
+    if (cols.length < 2) continue;
+    if (/^(date|posting\s*date|trans\s*date)/i.test(cols[0]) && /(description|merchant|amount|debit|credit)/i.test(cols.join(' '))) {
       continue;
     }
 
-    const parsedAmount = readAmount(chosen[0]);
-    if (!Number.isFinite(parsedAmount) || parsedAmount === 0) continue;
+    const dateCol = cols.find(c => parseDate(c, monthFirst)) ?? cols[0];
+    const amountCol = [...cols].reverse().find(c => !Number.isNaN(parseAmount(c)) && !parseDate(c, monthFirst)) ?? cols[cols.length - 1];
+    const descCol = cols.find(c => c !== dateCol && c !== amountCol && /[a-zA-Z]/.test(c)) ?? cols[1] ?? '';
 
-    const isCredit =
-      parsedAmount > 0 &&
-      (/\b(?:deposit|payroll|direct\s*dep|salary|refund|interest|credit|cashback|transfer\s*in)\b/i.test(name) ||
-        /\bCR\b/i.test(chosen[0]) ||
-        /^\s*\+/.test(chosen[0]));
-
-    entries.push({
-      date: parsedDate,
-      name,
-      amount: isCredit ? Math.abs(parsedAmount) : -Math.abs(parsedAmount),
-    });
+    const entry = normalizeEntry(descCol, amountCol, dateCol, accountType, accountLabel, rules, monthFirst);
+    if (entry) entries.push(entry);
   }
-
-  if (entries.length || !receipt) return entries;
-
-  const foundDate = [...text.matchAll(new RegExp(`\\b${datePattern}\\b`, 'gi'))]
-    .map(match => readDate(match[0], year, monthFirst))
-    .find(Boolean);
-
-  const totalLine = [...lines].reverse().find(line => /^(?:grand\s+)?total(?:\s+(?:due|paid|amount))?\b/i.test(line));
-  const totalMatches = totalLine ? [...totalLine.matchAll(amountsPattern)].filter(m => /\d/.test(m[0])) : [];
-  const computed = totalMatches.at(-1)?.[0];
-
-  const merchantLine = lines.find(
-    line =>
-      /^[A-Za-z][\w &'.-]{2,45}$/.test(line) &&
-      !/^(?:receipt|invoice|subtotal|total|date|payment|tax|cash|change|card)\b/i.test(line)
-  );
-
-  if (!computed) return [];
-  const amt = readAmount(computed);
-  if (!Number.isFinite(amt) || amt === 0) return [];
-
-  return [{
-    date: foundDate || dayDate(),
-    name: cleanMerchantName(merchantLine || 'Receipt'),
-    amount: -Math.abs(amt),
-  }];
+  return entries;
 }
 
-function classifyTransaction(entry, rules) {
-  const safeRules = Array.isArray(rules) ? rules : [];
-  const normalized = cleanMerchantName(entry.name);
-  const category = categorize(normalized, entry.amount, safeRules);
-  return category || (entry.amount > 0 ? 'Income' : 'Uncategorized');
-}
+function parseFreeformLines(text, accountType, accountLabel, rules, monthFirst) {
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const entries = [];
+  const lineRegex = /^(\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}(?:[-/]\d{2,4})?)\s+(.+?)\s+(-?\$?\(?[\d,]+\.\d{2}\)?(?:\s*(?:CR|DR))?)$/i;
 
-const textLines = content => {
-  const lines = [];
-  for (const item of content.items) {
-    if (!('str' in item) || !item.str.trim()) continue;
-    const horizontal = item.transform[4];
-    const vertical = item.transform[5];
-    let line = lines.find(row => Math.abs(row.vertical - vertical) < 3);
-    if (!line) {
-      line = { vertical, items: [] };
-      lines.push(line);
-    }
-    line.items.push({ horizontal, text: item.str });
+  for (const line of lines) {
+    const match = line.match(lineRegex);
+    if (!match) continue;
+    const [, rawDate, rawName, rawAmount] = match;
+    const entry = normalizeEntry(rawName, rawAmount, rawDate, accountType, accountLabel, rules, monthFirst);
+    if (entry) entries.push(entry);
   }
-  return lines
-    .sort((left, right) => right.vertical - left.vertical)
-    .map(row =>
-      row.items
-        .sort((left, right) => left.horizontal - right.horizontal)
-        .map(item => item.text)
-        .join(' ')
-    )
-    .join('\n');
-};
-
-async function pdfEntries(file, settings, ocr, progress, signal) {
-  const [pdfjs, workerUrl] = await Promise.all([
-    import('pdfjs-dist/legacy/build/pdf.mjs'),
-    import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'),
-  ]);
-  if (signal.aborted) return [];
-  pdfjs.GlobalWorkerOptions.workerSrc = workerUrl.default;
-  const task = pdfjs.getDocument({
-    data: await file.arrayBuffer(),
-    isEvalSupported: false,
-    maxImageSize: 16_000_000,
-  });
-  try {
-    const document = await task.promise;
-    if (document.numPages > 15) throw new ImportReadError('PDF limit is 15 pages.');
-    const entries = [];
-    for (let index = 1; index <= document.numPages; index += 1) {
-      if (signal.aborted) break;
-      progress(`Reading PDF page ${index} of ${document.numPages}…`);
-      const page = await document.getPage(index);
-      const text = textLines(await page.getTextContent());
-      if (text.trim().length > 25) {
-        entries.push(...fromStatement(text, settings, true));
-      } else {
-        const original = page.getViewport({ scale: 1 });
-        const viewport = page.getViewport({
-          scale: Math.min(2.3, 2200 / Math.max(original.width, original.height)),
-        });
-        const canvas = window.document.createElement('canvas');
-        canvas.width = Math.ceil(viewport.width);
-        canvas.height = Math.ceil(viewport.height);
-        await page.render({ canvas, canvasContext: canvas.getContext('2d'), viewport }).promise;
-        entries.push(...fromStatement(await ocr(await canvasImage(canvas)), settings, true));
-      }
-    }
-    return entries;
-  } finally {
-    await task.destroy();
-  }
+  return entries;
 }
 
-function canvasImage(canvas) {
-  return new Promise((resolve, reject) => {
-    canvas.toBlob(blob => {
-      canvas.width = canvas.height = 0;
-      if (blob) resolve(blob);
-      else reject(new ImportReadError('Could not prepare the photo. Try a JPEG or PNG copy.'));
-    });
-  });
-}
-
-async function preparePhoto(file, isHeic) {
-  const source = URL.createObjectURL(file);
-  try {
-    const image = new Image();
-    image.src = source;
+async function extractTextFromFile(file) {
+  const lowerName = (file.name || '').toLowerCase();
+  if (lowerName.endsWith('.pdf')) {
     try {
-      await image.decode();
+      const pdfjsLib = await import('pdfjs-dist');
+      const buffer = await file.arrayBuffer();
+      const doc = await pdfjsLib.getDocument({ data: buffer }).promise;
+      const pagesText = [];
+      for (let p = 1; p <= doc.numPages; p++) {
+        const page = await doc.getPage(p);
+        const content = await page.getTextContent();
+        pagesText.push(content.items.map(item => ('str' in item ? item.str : '')).join(' '));
+      }
+      return pagesText.join('\n');
     } catch {
-      throw new ImportReadError(
-        isHeic
-          ? 'This browser can’t read this HEIC photo. Choose a JPEG or PNG copy instead.'
-          : 'Could not open this photo. Try a JPEG or PNG copy.'
-      );
+      return await file.text().catch(() => '');
     }
-    const scale = Math.min(1, 2800 / Math.max(image.naturalWidth, image.naturalHeight));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-    canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
-    return await canvasImage(canvas);
-  } finally {
-    URL.revokeObjectURL(source);
   }
+  return await file.text().catch(() => '');
 }
 
-async function readWithinLimit(read, signal, timeout) {
-  if (signal.aborted) throw new Error('Import canceled.');
-  const attempt = new AbortController();
-  const stop = () => attempt.abort();
-  const timer = setTimeout(stop, timeout);
-  signal.addEventListener('abort', stop, { once: true });
-  const stopped = new Promise((_, reject) => {
-    attempt.signal.addEventListener(
-      'abort',
-      () => reject(new ImportReadError('The image reader stopped responding. Try again or use a CSV file.')),
-      { once: true }
-    );
-  });
-  try {
-    return await Promise.race([stopped, Promise.resolve().then(() => read(attempt.signal))]);
-  } finally {
-    clearTimeout(timer);
-    signal.removeEventListener('abort', stop);
-  }
-}
-
-async function startImageReader(signal) {
-  const [tesseract, workerPath, corePath, language] = await Promise.all([
-    import('tesseract.js/dist/tesseract.esm.min.js'),
-    import('tesseract.js/dist/worker.min.js?url'),
-    import('tesseract.js-core/tesseract-core-lstm.wasm.js?url'),
-    import('@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz?url'),
-  ]);
-  if (signal.aborted) throw new Error('Import canceled.');
-  const langPath = new URL('.', new URL(language.default, location.href)).href;
-  return new Promise((resolve, reject) => {
-    const unavailable = () =>
-      reject(new ImportReadError('The image reader couldn’t start. Check your connection, try again, or use CSV.'));
-    tesseract.default
-      .createWorker('eng', 1, {
-        workerPath: workerPath.default,
-        corePath: corePath.default,
-        langPath,
-        workerBlobURL: false,
-        errorHandler: unavailable,
-      })
-      .then(reader => {
-        if (signal.aborted) return reader.terminate();
-        resolve(reader);
-      }, unavailable);
-  });
-}
-
-export async function scanFiles(files, workspace, settings, progress, signal) {
-  const existingTx = Array.isArray(workspace?.transactions) ? workspace.transactions : [];
-  const known = new Set(existingTx.map(keyFor));
+export async function scanFiles(files, workspace = {}, options = {}, onProgress = () => {}, signal) {
+  const rules = Array.isArray(workspace?.rules) ? workspace.rules : [];
+  const debts = Array.isArray(workspace?.debts) ? workspace.debts : [];
+  const monthFirst = options?.monthFirst !== false;
   const entries = [];
   const notices = [];
-  let worker;
+  const debtUpdates = [];
 
-  const ocr = async source => {
-    if (!worker) {
-      progress('Loading the on-device text reader…');
-      worker = await readWithinLimit(startImageReader, signal, 60000);
-    }
-    progress('Reading image text on this device…');
-    try {
-      return (await readWithinLimit(() => worker.recognize(source), signal, 90000)).data.text;
-    } catch (error) {
-      await worker.terminate();
-      worker = undefined;
-      if (error instanceof ImportReadError) throw error;
-      throw new ImportReadError('The image reader couldn’t read this photo. Try a clear JPEG or PNG copy.');
-    }
-  };
+  for (let i = 0; i < files.length; i++) {
+    if (signal?.aborted) break;
+    const file = files[i];
+    onProgress(`Reading ${file.name} (${i + 1} of ${files.length})…`);
 
-  try {
-    for (const [index, file] of files.entries()) {
-      if (signal.aborted) break;
-      progress(`Reading file ${index + 1} of ${files.length}…`);
-      if (file.size > 15 * 1024 * 1024) {
-        notices.push(`${file.name}: exceeds the 15 MB limit.`);
-        continue;
-      }
-      try {
-        let rows;
-        const isHeic = /\.hei[cf]$/i.test(file.name) || /^image\/hei[cf]$/.test(file.type);
-        if (/\.csv$/i.test(file.name) || file.type === 'text/csv') {
-          rows = fromCSV(await file.text(), settings);
-        } else if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') {
-          rows = await pdfEntries(file, settings, ocr, progress, signal);
-        } else if (isHeic || /\.(?:jpe?g|png|webp)$/i.test(file.name) || /^image\/(?:jpeg|png|webp)$/.test(file.type)) {
-          rows = fromStatement(await ocr(await preparePhoto(file, isHeic)), settings, true);
-        } else {
-          notices.push(`${file.name}: choose a CSV, PDF, JPEG, PNG, WebP, or compatible HEIC file.`);
-          continue;
-        }
-
-        if (signal.aborted) break;
-        const valid = rows.filter(
-          row =>
-            validDate(row.date) &&
-            row.name &&
-            row.name.trim() &&
-            Number.isFinite(row.amount) &&
-            row.amount !== 0 &&
-            Math.abs(row.amount) <= 1e10
-        );
-
-        if (!valid.length) {
-          notices.push(`${file.name}: no readable transactions. Try a CSV export or add them manually.`);
-        } else if (valid.length < rows.length) {
-          notices.push(`${file.name}: skipped ${rows.length - valid.length} incomplete or unreadable rows.`);
-        }
-
-        for (const row of valid) {
-          if (entries.length >= 1000) break;
-          const entry = {
-            ...row,
-            name: cleanMerchantName(row.name),
-            id: id(),
-          };
-          const key = keyFor(entry);
-          const duplicate = known.has(key);
-          known.add(key);
-          entries.push({
-            ...entry,
-            category: classifyTransaction(entry, workspace?.rules),
-            duplicate,
-          });
-        }
-      } catch (error) {
-        if (signal.aborted) break;
-        const message =
-          error instanceof ImportReadError
-            ? error.message
-            : 'Could not read this file. Check that it is unlocked and clearly legible, or try a CSV export.';
-        notices.push(`${file.name}: ${message}`);
-      }
+    const text = await extractTextFromFile(file);
+    if (!text.trim()) {
+      notices.push(`Could not read text from "${file.name}". If it's a scanned image PDF, try exporting a CSV or text statement.`);
+      continue;
     }
 
-    if (entries.length === 1000) {
-      notices.push('Showing the first 1,000 entries. Split large files into smaller imports.');
+    const detectedType = detectAccountType(text);
+    const cardName = detectedType === 'credit_card' ? detectCardName(text, debts, file.name) : '';
+    const statementBalance = detectedType === 'credit_card' ? extractStatementBalance(text) : null;
+
+    const parsed = text.includes(',') || text.includes('\t')
+      ? parseDelimitedText(text, detectedType, cardName, rules, monthFirst)
+      : parseFreeformLines(text, detectedType, cardName, rules, monthFirst);
+
+    const finalEntries = parsed.length ? parsed : parseFreeformLines(text, detectedType, cardName, rules, monthFirst);
+    entries.push(...finalEntries);
+
+    if (detectedType === 'credit_card') {
+      // Net debt delta from entries: negative amounts are charges (+debt), positive payments reduce debt (-debt)
+      const netActivityDelta = round(finalEntries.reduce((sum, item) => sum + (-item.amount), 0));
+      debtUpdates.push({
+        name: cardName,
+        statementBalance,
+        netActivityDelta,
+      });
+      notices.push(`${file.name}: Credit card (${cardName}) — ${finalEntries.length} ${finalEntries.length === 1 ? 'entry' : 'entries'}${statementBalance !== null ? `, statement balance $${statementBalance.toFixed(2)}` : `, net balance change ${netActivityDelta >= 0 ? '+' : ''}${netActivityDelta.toFixed(2)}`}.`);
+    } else if (detectedType === 'checking') {
+      notices.push(`${file.name}: Checking statement — ${finalEntries.length} ${finalEntries.length === 1 ? 'entry' : 'entries'}.`);
+    } else {
+      notices.push(`${file.name}: Statement — ${finalEntries.length} ${finalEntries.length === 1 ? 'entry' : 'entries'}.`);
     }
-    return { entries, notices };
-  } finally {
-    if (worker) await worker.terminate();
   }
+
+  return { entries, notices, debtUpdates };
 }
