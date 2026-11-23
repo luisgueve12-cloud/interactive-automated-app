@@ -75,7 +75,6 @@ export function detectAccountType(sampleText = '', rows = []) {
 export function detectCardName(text = '', debts = [], fileName = '') {
   const haystack = `${fileName}\n${text}`;
 
-  // 1. Check if any existing debt account name matches in the statement
   for (const debt of debts) {
     const cleanName = String(debt?.name || '').trim();
     if (cleanName.length >= 3) {
@@ -86,7 +85,6 @@ export function detectCardName(text = '', debts = [], fileName = '') {
     }
   }
 
-  // 2. Check known card brands/products
   let baseLabel = '';
   for (const item of KNOWN_CARD_PATTERNS) {
     if (item.regex.test(haystack)) {
@@ -95,7 +93,6 @@ export function detectCardName(text = '', debts = [], fileName = '') {
     }
   }
 
-  // 3. Extract ending digits if present (e.g., "ending in 4821" or "••4821")
   const last4Match = haystack.match(/(?:card\s*(?:ending\s*(?:in)?|number)?|acct\s*(?:ending\s*(?:in)?|#)?|[•*x]{2,})\s*(\d{4})\b/i);
   const last4 = last4Match ? ` ••${last4Match[1]}` : '';
 
@@ -318,7 +315,6 @@ export async function scanFiles(files, workspace = {}, options = {}, onProgress 
     entries.push(...finalEntries);
 
     if (detectedType === 'credit_card') {
-      // Net debt delta from entries: negative amounts are charges (+debt), positive payments reduce debt (-debt)
       const netActivityDelta = round(finalEntries.reduce((sum, item) => sum + (-item.amount), 0));
       debtUpdates.push({
         name: cardName,
