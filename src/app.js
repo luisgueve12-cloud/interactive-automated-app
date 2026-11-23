@@ -1,0 +1,483 @@
+import { acceptInvite, getUser, handleAuthCallback, login, logout, refreshSession, requestPasswordRecovery, signup, updateUser } from '@netlify/identity';
+import { categorize, dayDate, demoWorkspace, emptyWorkspace, guessBills, id, normalizeCategory, round, summarize, validateWorkspace } from './model.js';
+import { badge, button, catName, empty, esc, icon, moneyFormatter } from './ui.js';
+import { billRow, challengeItems, filteredTransactions, pages, shell, transactionList } from './views.js';
+import { accountDialog, changeReviewDirection, deleteLabel, directionChange, entityDialog, importDialog, reviewDialog, reviewTally, settingsDialog, showDialog } from './dialogs.js';
+import './styles.css';
+
+const app = document.querySelector('#app');
+const dialog = document.querySelector('#dialog');
+const toast = document.querySelector('#toast');
+const collections = { transaction: 'transactions', budget: 'budgets', goal: 'goals', bill: 'bills', rule: 'rules', debt: 'debts' };
+const getPage = () => pages.some(([key]) => `#${key}` === location.hash) ? location.hash.slice(1) : 'overview';
+const state = { page: getPage(), workspace: demoWorkspace(), user: null, revision: 0, range: '1M', search: '', filter: 'all', category: '', calendarOffset: 0, calendarDate: '', listLimit: 50, hidden: false, menu: false, extra: 0, strategy: 'avalanche', loading: false, loadError: '' };
+let saving = false;
+let toastTimer;
+let importScan;
+let invite;
+
+function render() {
+  app.innerHTML = shell(state);
+  document.title = state.page === 'overview' ? 'Vault — Money in focus' : `${pages.find(([key]) => key === state.page)[1]} — Vault Money`;
+}
+
+function notify(message, type = '') {
+  clearTimeout(toastTimer);
+  toast.className = `toast visible ${type}`;
+  toast.innerHTML = `${icon(type === 'error' ? 'circle' : 'check', 17)}<span>${esc(message)}</span>`;
+  toastTimer = setTimeout(() => { toast.className = 'toast'; }, 4600);
+}
+
+function navigate(page, updateHistory = true) {
+  if (!pages.some(([key]) => key === page)) return;
+  if (updateHistory && location.hash !== `#${page}`) history.pushState(null, '', `#${page}`);
+  state.page = page;
+  state.menu = false;
+  render();
+  window.scrollTo({ top: 0, behavior: 'instant' });
+  document.querySelector('#main')?.focus({ preventScroll: true });
+}
+
+function setFilter(reset = false) {
+  if (reset) { state.search = ''; state.filter = 'all'; state.category = ''; }
+  state.listLimit = 50;
+  const list = document.querySelector('#transaction-list');
+  if (list && !reset) list.innerHTML = transactionList(state, moneyFormatter(state.workspace.currency, state.hidden));
+  else render();
+}
+
+async function api(method = 'GET', body) {
+  const request = async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 14000);
+    try {
+      const response = await fetch('/api/workspace', { method, credentials: 'same-origin', cache: 'no-store', signal: controller.signal, ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) });
+      const data = await response.json().catch(() => ({}));
+      if (controller.signal.aborted) throw new Error();
+      return { response, data };
+    } catch {
+      throw new Error('Vault couldn’t reach your private workspace. Check your connection and try again.');
+    } finally { clearTimeout(timer); }
+  };
+  let { response, data } = await request();
+  if (response.status === 401 && await refreshSession().catch(() => null)) ({ response, data } = await request());
+  if (response.status === 401) throw new Error('Your sign-in is no longer valid. Sign out, then sign in again to open your workspace.');
+  if (!response.ok) throw new Error(typeof data?.error === 'string' ? data.error : 'Vault couldn’t reach your private workspace. Try again in a moment.');
+  return data;
+}
+
+async function load(user) {
+  if (state.user?.id !== user.id) {
+    if (dialog.open && dialog.querySelector('#import-files, #import-progress, [data-form="review"]')) {
+      importScan?.abort();
+      dialog.close();
+    }
+    Object.assign(state, { search: '', filter: 'all', category: '', extra: 0, strategy: 'avalanche' });
+  }
+  state.user = user;
+  state.workspace = emptyWorkspace();
+  state.revision = 0;
+  state.loading = true;
+  state.loadError = '';
+  render();
+  try {
+    const { data, revision } = await api() || {};
+    if (state.user?.id !== user.id) return false;
+    if (!Number.isInteger(revision) || revision < 0 || !validateWorkspace(data)) throw new Error('Vault couldn’t read this workspace.');
+    state.workspace = data;
+    state.revision = revision;
+    return true;
+  } catch (error) {
+    if (state.user?.id === user.id) state.loadError = error.message || 'Vault couldn’t open your private workspace.';
+    return false;
+  } finally {
+    if (state.user?.id === user.id) { state.loading = false; render(); }
+  }
+}
+
+async function save(updater, message) {
+  if (saving || state.loading || state.loadError) throw new Error('Please wait until Vault finishes opening or saving your workspace.');
+  const next = structuredClone(state.workspace);
+  updater(next);
+  if (!validateWorkspace(next)) throw new Error('Check your dates and amounts, or try saving fewer entries.');
+  saving = true;
+  try {
+    if (state.user) {
+      const data = await api('PUT', { revision: state.revision, data: next });
+      state.revision = data.revision;
+    }
+    state.workspace = next;
+    render();
+    notify(message);
+  } finally { saving = false; }
+}
+
+const textVal = (data, name) => String(data.get(name) ?? '').trim();
+const amountVal = (data, name) => round(Number(data.get(name)));
+
+async function submitEntity(form) {
+  const data = new FormData(form);
+  const type = form.dataset.type;
+  const key = form.dataset.id;
+  const collection = collections[type];
+  const name = textVal(data, 'name');
+  const category = textVal(data, 'category');
+  const date = textVal(data, 'date');
+  const amount = amountVal(data, 'amount') * (type === 'transaction' && data.get('direction') === 'expenses' ? -1 : 1);
+  const itemId = key || id();
+  const drafts = {
+    transaction: { id: itemId, name, date, amount, category: category === 'auto' ? categorize(name, amount, state.workspace.rules) : normalizeCategory(category, amount) },
+    budget: { id: category, amount },
+    goal: { id: itemId, name, date, target: amountVal(data, 'target'), saved: amountVal(data, 'saved') },
+    bill: { id: itemId, name, amount, day: Number(data.get('day')), category },
+    rule: { id: itemId, name, category, enabled: data.has('enabled') },
+    debt: { id: itemId, name, balance: amountVal(data, 'balance'), minimum: amountVal(data, 'minimum'), apr: amountVal(data, 'apr') },
+  };
+  await save(next => {
+    const index = next[collection].findIndex(item => item.id === key);
+    if (index === -1) next[collection].push(drafts[type]);
+    else next[collection][index] = drafts[type];
+  }, key ? 'Changes saved.' : type === 'transaction' ? 'Transaction added.' : 'Added to your workspace.');
+  dialog.close();
+}
+
+async function submitAuth(form) {
+  const values = new FormData(form);
+  const email = textVal(values, 'email');
+  const password = String(values.get('password') || '');
+  const mode = form.dataset.mode;
+  let user;
+  try {
+    if (mode === 'signup') {
+      user = await signup(email, password, { full_name: textVal(values, 'name') });
+      if (!user.confirmedAt) { accountDialog('login', 'Check your email for a confirmation link, then sign in.'); return; }
+    } else if (mode === 'request') {
+      await requestPasswordRecovery(email);
+      accountDialog('login', 'If that address has an account, check your inbox for a reset link.');
+      return;
+    } else if (mode === 'reset') user = await updateUser({ password });
+    else if (mode === 'invite') { user = await acceptInvite(invite, password); invite = undefined; }
+    else user = await login(email, password);
+  } catch (error) {
+    if (mode === 'request' && error.status === 404) { accountDialog('login', 'If that address has an account, check your inbox for a reset link.'); return; }
+    if (error.status === 401 || error.status === 400 && mode === 'login') throw new Error('Check your email and password, and confirm your email if you just signed up.');
+    if (error.status === 422) throw new Error('Check your email or try a longer password.');
+    if (error.status === 429) throw new Error('Too many attempts. Please wait before trying again.');
+    throw new Error('Vault couldn’t complete that account request. Please try again.');
+  }
+  if (!user) throw new Error('Vault couldn’t open that account.');
+  dialog.close();
+  if (await load(user)) notify(mode === 'reset' ? 'Password updated.' : 'Your private workspace is ready.');
+}
+
+async function importFiles(files) {
+  if (!files.length) return;
+  importScan?.abort();
+  const scan = importScan = new AbortController();
+  const workspace = state.workspace;
+  const owner = state.user?.id;
+  const current = () => importScan === scan && !scan.signal.aborted && dialog.open && owner === state.user?.id && document.querySelector('#import-progress');
+  const monthFirst = document.querySelector('#date-format')?.value !== 'dmy';
+  showDialog('Reading your files', 'The files stay on this device while Vault looks for transactions.', `<div class="import-reading" role="status"><span class="spinner" aria-hidden="true"></span><strong id="import-progress">Preparing to read…</strong></div><div class="dialog-actions">${button('Cancel import', 'close')}</div>`);
+  try {
+    const { scanFiles } = await import('./importer.js');
+    if (!current()) return;
+    const { entries, notices } = await scanFiles(files.slice(0, 10), workspace, { monthFirst }, message => {
+      const status = current();
+      if (status) status.textContent = message;
+    }, scan.signal);
+    if (current()) reviewDialog(entries, files.length > 10 ? [...notices, 'Only the first 10 files were read. Import the rest in another batch.'] : notices);
+  } catch {
+    if (current()) reviewDialog([], ['The reader couldn’t start. Try again or import a CSV file.']);
+  } finally { if (importScan === scan) importScan = undefined; }
+}
+
+async function submitReview(form) {
+  const entries = [...form.querySelectorAll('.review-entry')].filter(row => row.querySelector('.review-include').checked).map(row => {
+    const read = key => row.querySelector(`[name="${key}"]`).value.trim();
+    const amount = round(Number(read('amount')));
+    return { id: row.dataset.id, name: read('name'), amount, date: read('date'), category: normalizeCategory(read('category'), amount) };
+  });
+  if (!entries.length) throw new Error('Select at least one transaction to import.');
+  await save(next => next.transactions.push(...entries), `${entries.length} ${entries.length === 1 ? 'transaction' : 'transactions'} imported.`);
+  dialog.close();
+}
+
+function download(filename, data, type) {
+  const file = new Blob([data], { type });
+  const href = URL.createObjectURL(file);
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
+
+async function exportCSV() {
+  const { default: Papa } = await import('papaparse');
+  const rows = filteredTransactions(state);
+  if (!rows.length) { notify('No transactions match these filters.', 'error'); return; }
+  download(`vault-transactions-${dayDate()}.csv`, Papa.unparse({ fields: ['date', 'description', 'amount', 'category'], data: rows.map(item => [item.date, item.name, item.amount, catName(item.category)]) }, { escapeFormulae: true }), 'text/csv;charset=utf-8');
+  notify('CSV downloaded.');
+}
+
+async function exportReport() {
+  const workspace = state.workspace;
+  const { jsPDF } = await import('jspdf');
+  const format = moneyFormatter(workspace.currency, false);
+  const summary = summarize(workspace);
+  const report = new jsPDF();
+  let position = 22;
+  const line = (copy, size = 10, bold = false) => {
+    report.setFontSize(size);
+    report.setFont('helvetica', bold ? 'bold' : 'normal');
+    for (const paragraph of report.splitTextToSize(copy, 170)) {
+      if (position > 274) { report.addPage(); position = 22; }
+      report.text(paragraph, 20, position);
+      position += size * 0.42 + 2;
+    }
+  };
+  line(`Vault Money / ${summary.month}`, 22, true);
+  line(`Income: ${format(summary.cashIn)}   Expenses: ${format(summary.cashOut)}   Balance: ${format(summary.balance)}`, 11);
+  position += 5;
+  line('Spending by category', 14, true);
+  for (const [key, value] of Object.entries(summary.expenseByCategory)) if (value) line(`${catName(key)}: ${format(value)}`);
+  position += 5;
+  line('Transactions', 14, true);
+  if (!summary.entries.length) line('No transactions this month.');
+  for (const item of summary.entries) line(`${item.date}   ${item.name}   ${format(item.amount)}`);
+  report.save(`vault-${summary.month}.pdf`);
+  notify('Monthly report downloaded.');
+}
+
+function openEntity(type, key) {
+  const item = state.workspace[collections[type]].find(entry => entry.id === key);
+  entityDialog(type, state.workspace, item);
+}
+
+async function restoreBackup(form) {
+  const file = form.elements.backup.files[0];
+  if (!file || file.size > 1_750_000) throw new Error('Choose a Vault backup smaller than 1.75 MB.');
+  let data;
+  try { data = JSON.parse(await file.text()); } catch { throw new Error('This is not a readable Vault backup.'); }
+  if (data?.version !== 1 || !validateWorkspace(data.workspace)) throw new Error('This file is not a valid Vault workspace backup.');
+  await save(next => Object.assign(next, data.workspace), 'Workspace restored from backup.');
+  dialog.close();
+}
+
+const restricted = new Set([...Object.keys(collections), 'import', 'settings', 'report', 'export-csv', 'backup', 'restore', 'reminders']);
+
+const actions = {
+  menu: () => {
+    state.menu = !state.menu;
+    render();
+    if (state.menu) document.querySelector('.nav-link.active')?.focus();
+    else document.querySelector('.crumb [data-action="menu"]')?.focus();
+  },
+  goto: control => navigate(control.dataset.pageTarget),
+  'browse-category': control => {
+    Object.assign(state, { category: control.dataset.category, filter: 'expenses', search: '', listLimit: 50 });
+    navigate('transactions');
+  },
+  close: () => { if (dialog.dataset.busy !== 'true') dialog.close(); },
+  privacy: () => { state.hidden = !state.hidden; render(); document.querySelector('[data-action="privacy"]')?.focus(); },
+  'chart-range': control => { state.range = control.dataset.range; render(); document.querySelector(`[data-range="${state.range}"]`)?.focus(); },
+  'chart-point': control => { document.querySelector('.plot-detail').textContent = control.dataset.detail; },
+  'calendar-month': control => {
+    state.calendarOffset = Math.max(-120, Math.min(120, state.calendarOffset + Number(control.dataset.step)));
+    state.calendarDate = '';
+    render();
+    document.querySelector(`[data-step="${control.dataset.step}"]`)?.focus();
+  },
+  'calendar-day': control => {
+    const date = control.dataset.date;
+    state.calendarDate = date === state.calendarDate ? '' : date;
+    render();
+    document.querySelector(`[data-date="${date}"]`)?.focus();
+  },
+  filter: control => { state.filter = control.dataset.filter; setFilter(); document.querySelectorAll('[data-filter]').forEach(item => item.setAttribute('aria-pressed', item === control)); },
+  more: () => { state.listLimit += 50; document.querySelector('#transaction-list').innerHTML = transactionList(state, moneyFormatter(state.workspace.currency, state.hidden)); },
+  'reset-filter': () => setFilter(true),
+  direction: control => directionChange(control.dataset.direction),
+  settings: () => settingsDialog(state),
+  account: () => accountDialog(), signup: () => accountDialog('signup'), recover: () => accountDialog('request'),
+  reload: () => {
+    if (!state.user || state.loading) return;
+    if (dialog.open) dialog.close();
+    return load(state.user);
+  },
+  logout: async () => {
+    if (saving) return;
+    await logout();
+    Object.assign(state, { user: null, workspace: demoWorkspace(), revision: 0, loading: false, loadError: '', search: '', filter: 'all', category: '', extra: 0, strategy: 'avalanche' });
+    dialog.close();
+    navigate('overview');
+    notify('You’re signed out.');
+  },
+  'reset-demo': () => { state.workspace = demoWorkspace(); render(); dialog.close(); notify('Demo reset.'); },
+  import: () => importDialog(),
+  sample: () => download('vault-sample.csv', `date,description,amount\n${dayDate()},Saturday Coffee,-5.75\n${dayDate()},Sample Payroll,1265.42\n`, 'text/csv;charset=utf-8'),
+  'export-csv': exportCSV, report: exportReport,
+  backup: () => { download(`vault-backup-${dayDate()}.json`, JSON.stringify({ version: 1, workspace: state.workspace }, null, 2), 'application/json'); notify('Workspace backup downloaded.'); },
+  restore: () => showDialog('Restore a backup', 'This replaces the transactions and settings in your private workspace. Download a backup first if you need to keep your current data.', `<form data-form="restore"><label class="field">Vault backup file<input type="file" name="backup" accept=".json,application/json" required></label><p class="form-error" role="alert" hidden></p><div class="dialog-actions"><span class="spacer"></span>${button('Cancel', 'close')}<button type="submit" class="button primary">Restore workspace</button></div></form>`),
+  'safe-explainer': () => {
+    const summary = summarize(state.workspace);
+    const format = moneyFormatter(state.workspace.currency, state.hidden);
+    showDialog('How we estimate your allowance', 'This is a planning estimate based on what you’ve logged, not a live bank balance.', `<div class="summary-line"><span>Tracked balance</span><strong>${format(summary.balance)}</strong></div><div class="summary-line"><span>Set aside in goals</span><strong>${format(summary.goalBalance)}</strong></div><div class="summary-line"><span>Bills still due this month</span><strong>${format(summary.reserved)}</strong></div><div class="summary-line"><span>Days left, including today</span><strong>${summary.remaining}</strong></div><p class="fine-print">Vault subtracts goals and this month’s upcoming bills, then divides the remainder by the days left. If it’s negative, your daily estimate is zero.</p>`);
+  },
+  reminders: () => {
+    const summary = summarize(state.workspace);
+    const format = moneyFormatter(state.workspace.currency, state.hidden);
+    showDialog('Upcoming reminders', 'The next due date for each bill you’re tracking.', summary.due.length ? `<div class="entries">${summary.due.map(item => billRow(item, format)).join('')}</div>` : empty('calendar', 'All quiet here', 'Add a recurring bill to get a reminder here.', button('Add bill', 'bill', 'plus', 'primary')));
+  },
+  'suggest-bill': control => {
+    const suggestion = guessBills(state.workspace).find(item => item.id === control.dataset.id);
+    if (suggestion) entityDialog('bill', state.workspace, null, suggestion);
+  },
+  'toggle-rule': async control => {
+    await save(next => { const rule = next.rules.find(item => item.id === control.dataset.id); if (rule) rule.enabled = !rule.enabled; }, 'Rule updated.');
+    [...document.querySelectorAll('[data-action="toggle-rule"]')].find(item => item.dataset.id === control.dataset.id)?.focus();
+  },
+  claim: async control => {
+    const challenge = challengeItems(state).find(item => item.id === control.dataset.id && item.done);
+    if (!challenge || state.workspace.claims.some(item => item.id === challenge.id)) return;
+    await save(next => next.claims.push({ id: challenge.id, type: challenge.type }), `Nice work. You earned ${challenge.points} XP.`);
+  },
+  delete: control => {
+    const { type, id: key } = control.dataset;
+    const item = state.workspace[collections[type]].find(entry => entry.id === key);
+    if (!item) return;
+    showDialog('Delete this item?', `“${esc(deleteLabel(type, item))}” will be removed from your workspace.`, `<form data-form="delete" data-type="${type}" data-id="${esc(key)}"><p class="form-error" role="alert" hidden></p><div class="dialog-actions"><span class="spacer"></span>${button('Go back', type, '', '', `data-id="${esc(key)}"`)}<button class="button danger filled" type="submit">Delete item</button></div></form>`);
+  },
+};
+
+document.addEventListener('click', async event => {
+  const link = event.target.closest('[data-page]');
+  if (link && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); navigate(link.dataset.page); return; }
+  const control = event.target.closest('[data-action]');
+  if (!control || control.disabled || dialog.dataset.busy === 'true') return;
+  const action = control.dataset.action;
+  if (state.loadError && restricted.has(action)) {
+    showDialog('Private workspace unavailable', esc(state.loadError), `<div class="dialog-actions"><span class="spacer"></span>${button('Sign out', 'logout')}${button('Try again', 'reload', 'right', 'primary')}</div>`, { focusTitle: true });
+    return;
+  }
+  if (state.loading && restricted.has(action)) {
+    notify('Wait for your private workspace to open, then try again.', 'error');
+    return;
+  }
+  try {
+    if (Object.hasOwn(collections, action)) openEntity(action, control.dataset.id);
+    else if (Object.hasOwn(actions, action)) await actions[action](control);
+  } catch (error) { notify(error.message || 'That action couldn’t be completed.', 'error'); }
+});
+
+document.addEventListener('submit', async event => {
+  const form = event.target.closest('[data-form]');
+  if (!form) return;
+  event.preventDefault();
+  if (dialog.dataset.busy === 'true') return;
+  const errorBox = form.querySelector('.form-error');
+  errorBox.hidden = true;
+  dialog.dataset.busy = 'true';
+  const submit = form.querySelector('[type="submit"]');
+  submit.disabled = true;
+  try {
+    switch (form.dataset.form) {
+      case 'entity': await submitEntity(form); break;
+      case 'settings': {
+        const values = new FormData(form);
+        await save(next => { next.opening = amountVal(values, 'opening'); next.currency = textVal(values, 'currency'); }, 'Settings saved.');
+        dialog.close();
+        break;
+      }
+      case 'account': await submitAuth(form); break;
+      case 'review': await submitReview(form); break;
+      case 'restore': await restoreBackup(form); break;
+      case 'delete': {
+        const key = collections[form.dataset.type];
+        await save(next => { next[key] = next[key].filter(item => item.id !== form.dataset.id); }, 'Item deleted.');
+        dialog.close();
+        break;
+      }
+      default: break;
+    }
+  } catch (error) {
+    errorBox.textContent = error.message || 'Your changes couldn’t be saved.';
+    errorBox.hidden = false;
+  } finally { dialog.dataset.busy = 'false'; submit.disabled = false; }
+});
+
+document.addEventListener('input', event => {
+  if (event.target.name === 'search') { state.search = event.target.value; setFilter(); }
+  changeReviewDirection(event);
+});
+
+document.addEventListener('change', event => {
+  const target = event.target;
+  if (target.id === 'import-files') void importFiles([...target.files]);
+  else if (target.id === 'category-filter') { state.category = target.value; setFilter(); }
+  else if (target.id === 'debt-strategy' || target.name === 'extra') {
+    const selector = target.id ? '#debt-strategy' : '[name="extra"]';
+    if (target.name === 'extra') state.extra = Math.max(0, Math.min(1e6, Number(target.value) || 0));
+    else state.strategy = target.value;
+    render();
+    document.querySelector(selector)?.focus();
+  } else if (target.classList.contains('review-include')) {
+    target.closest('.review-entry').querySelector('fieldset').disabled = !target.checked;
+    document.querySelector('#review-selected').textContent = reviewTally(dialog.querySelectorAll('.review-include:checked').length, dialog.querySelectorAll('.review-include').length);
+  }
+});
+
+document.addEventListener('dragover', event => {
+  const zone = event.target.closest('#import-zone');
+  if (zone) { event.preventDefault(); zone.classList.add('dragging'); }
+});
+document.addEventListener('dragleave', event => {
+  const zone = event.target.closest('#import-zone');
+  if (zone && !(event.relatedTarget instanceof Node && zone.contains(event.relatedTarget))) zone.classList.remove('dragging');
+});
+document.addEventListener('drop', event => {
+  const zone = event.target.closest('#import-zone');
+  if (!zone) return;
+  event.preventDefault();
+  zone.classList.remove('dragging');
+  void importFiles([...event.dataTransfer.files]);
+});
+document.addEventListener('mouseover', event => {
+  const point = event.target.closest('.plot-point');
+  if (point) actions['chart-point'](point);
+});
+document.addEventListener('focusin', event => {
+  if (event.target.classList.contains('plot-point')) actions['chart-point'](event.target);
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && state.menu && !dialog.open) actions.menu();
+});
+dialog.addEventListener('cancel', event => { if (dialog.dataset.busy === 'true') event.preventDefault(); });
+dialog.addEventListener('close', () => {
+  if (!dialog.open) {
+    importScan?.abort();
+    dialog.innerHTML = '';
+    if (document.activeElement === document.body) document.querySelector('#main')?.focus({ preventScroll: true });
+  }
+});
+window.matchMedia('(max-width: 900px)').addEventListener('change', event => { if (!event.matches && state.menu) { state.menu = false; render(); } });
+window.addEventListener('hashchange', () => { if (location.hash !== '#main' && getPage() !== state.page) navigate(getPage(), false); });
+
+async function boot() {
+  render();
+  try {
+    const callback = /(?:^#|&)(?:access_token|confirmation_token|recovery_token|invite_token|email_change_token)=/.test(location.hash) ? await handleAuthCallback() : null;
+    if (callback?.type === 'recovery') { accountDialog('reset'); return; }
+    if (callback?.type === 'invite') { invite = callback.token; accountDialog('invite'); return; }
+    const user = callback?.user || await getUser();
+    if (user) {
+      const loaded = await load(user);
+      if (loaded && callback?.type === 'confirmation') notify('Email confirmed. Your workspace is ready.');
+    }
+  } catch { accountDialog('login', 'That account link couldn’t be used. Sign in or request a new link.'); }
+}
+
+void boot();
