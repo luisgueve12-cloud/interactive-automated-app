@@ -21,9 +21,10 @@ const collections = { transaction: 'transactions', budget: 'budgets', goal: 'goa
 const getPage = () => pages.some(([key]) => `#${key}` === location.hash) ? location.hash.slice(1) : 'overview';
 const state = {
   page: getPage(),
+  lang: localStorage.getItem('vault_lang') || '',
   workspace: demoWorkspace(),
-  user: null,
-  revision: 0,
+ user: null,
+  revision: 0,  
   range: '1M',
   search: '',
   filter: 'all',
@@ -53,7 +54,17 @@ export function workspaceInsights(currentState = state) {
     confirmingBulkDelete: currentState.confirmingBulkDelete,
   };
 }
-
+function openLanguagePrompt() {
+  showDialog(
+    'Choose your language / Elige tu idioma',
+    'Select how you want to view Vault. / Selecciona el idioma para usar Vault.',
+    `<div class="dialog-actions" style="justify-content:center; gap:12px;">
+      ${button('English', 'set-lang', '', 'primary', 'data-lang="en"')}
+      ${button('Español', 'set-lang', '', 'primary', 'data-lang="es"')}
+    </div>`,
+    { focusTitle: true }
+  );
+}
 function render() {
   app.innerHTML = shell(state);
   document.title = state.page === 'overview' ? 'Vault — Money in focus' : `${pages.find(([key]) => key === state.page)[1]} — Vault Money`;
