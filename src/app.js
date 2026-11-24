@@ -65,14 +65,92 @@ function openLanguagePrompt() {
     { focusTitle: true }
   );
 }
+function mountAiButton() {
+  if (document.querySelector('#ai-fab')) return;
+  const btn = document.createElement('button');
+  btn.id = 'ai-fab';
+  btn.type = 'button';
+  btn.dataset.action = 'ai-open';
+  btn.textContent = '✨ AI';
+  btn.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:50;padding:12px 18px;border-radius:999px;border:none;background:#111;color:#fff;font-weight:600;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.25);';
+  document.body.append(btn);
+}
+
+function openAiDialog(replyText = '') {
+  const es = state.lang === 'es';
+  showDialog(
+    es ? 'Asistente Vault AI' : 'Vault AI Assistant',
+    es ? 'Háblame o escribe para registrar gastos o pedir consejos.' : 'Talk or type to log expenses, goals, or ask for financial advice.',
+    `${replyText ? `<div class="summary-line" style="margin-bottom:12px;white-space:pre-wrap;">${esc(replyText)}</div>` : ''}
+    <form data-form="ai">
+      <label class="field">
+        ${es ? '¿Qué necesitas?' : 'What do you need?'}
+        <input id="ai-input" name="prompt" type="text" required placeholder="${es ? 'Ej: Gasté $15 en tacos / ¿Debería comprar esto de $70?' : 'Ex: Spent $15 on tacos / Should I buy this $70 item?'}" autocomplete="off">
+      </label>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        ${button(es ? '🎙️ Hablar' : '🎙️ Talk', 'ai-mic')}
+        <span class="spacer"></span>
+        ${button(es ? 'Cerrar' : 'Close', 'close')}
+        <button type="submit" class="button primary">${es ? 'Enviar' : 'Send'}</button>
+      </div>
+    </form>`,
+    { focusTitle: false }
+  );
+}
+
+async function submitAiPrompt(form) {
+  const prompt = textVal(new FormData(form), 'prompt');
+  if (!prompt) return;
+  const summary = summarize(state.workspace);
+  const snapshot = {
+    currency: state.workspace.currency,
+    balance: summary.balance,
+    cashIn: summary.cashIn,
+    cashOut: summary.cashOut,
+    upcomingBills: summary.reserved,
+    daysLeftInMonth: summary.remaining,
+    debts: state.workspace.debts,
+    goals: state.workspace.goals,
+  };
+
+  const res = await fetch('/api/ai', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: prompt, lang: state.lang || 'en', summary: snapshot }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'AI request failed.');
+
+  const a = data.action;
+  if (a?.type) {
+    await save(next => {
+      if (a.type === 'transaction') {
+        const amt = round(Number(a.amount) || 0);
+        next.transactions.push({
+          id: id(),
+          name: a.name || 'Transaction',
+          date: dayDate(),
+          amount: amt,
+          category: a.category ? normalizeCategory(a.category, amt) : categorize(a.name || '', amt, next.rules),
+        });
+      } else if (a.type === 'bill') {
+        next.bills.push({ id: id(), name: a.name || 'Bill', amount: Math.abs(round(Number(a.amount) || 0)), day: Number(a.day) || 1, category: a.category || 'bills' });
+      } else if (a.type === 'goal') {
+        next.goals.push({ id: id(), name: a.name || 'Goal', date: dayDate(), target: round(Number(a.target) || 100), saved: round(Number(a.saved) || 0) });
+      } else if (a.type === 'debt') {
+        next.debts.push({ id: id(), name: a.name || 'Debt', balance: round(Number(a.balance) || 0), minimum: round(Number(a.minimum) || 25), apr: round(Number(a.apr) || 0) });
+      }
+    }, data.reply || 'Updated.');
+  }
+  openAiDialog(data.reply || 'Done.');
+}
+
 function render() {
   app.innerHTML = shell(state);
   document.title = state.page === 'overview' ? 'Vault — Money in focus' : `${pages.find(([key]) => key === state.page)[1]} — Vault Money`;
+  mountAiButton();
 }
-
-function notify(message, type = '') {
-  clearTimeout(toastTimer);
-  toast.className = `toast visible ${type}`;
   toast.innerHTML = `${icon(type === 'error' ? 'circle' : 'check', 17)}<span>${esc(message)}</span>`;
   toastTimer = setTimeout(() => { toast.className = 'toast'; }, 4600);
 }
@@ -385,7 +463,7 @@ async function restoreBackup(form) {
 const restricted = new Set([...Object.keys(collections), 'import', 'settings', 'report', 'export-csv', 'backup', 'restore', 'reminders', 'toggle-select', 'select-all', 'clear-selection', 'request-bulk-delete', 'confirm-bulk-delete']);
 
 const actions = {
-  'set-lang': control => {
+  'set-lang''ai-open''ai-mic': control => {
     const lang = control.dataset.lang === 'es' ? 'es' : 'en';
     state.lang = lang;
     localStorage.setItem('vault_lang', lang);
@@ -559,6 +637,7 @@ document.addEventListener('submit', async event => {
   try {
     switch (form.dataset.form) {
       case 'entity': await submitEntity(form); break;
+      case 'ai': await submitAiPrompt(form); break;
       case 'settings': {
         const values = new FormData(form);
         await save(next => { next.opening = amountVal(values, 'opening'); next.currency = textVal(values, 'currency'); }, 'Settings saved.');
