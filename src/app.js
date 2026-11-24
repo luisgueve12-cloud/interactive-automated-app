@@ -23,8 +23,8 @@ const state = {
   page: getPage(),
   lang: localStorage.getItem('vault_lang') || '',
   workspace: demoWorkspace(),
- user: null,
-  revision: 0,  
+  user: null,
+  revision: 0,
   range: '1M',
   search: '',
   filter: 'all',
@@ -54,6 +54,7 @@ export function workspaceInsights(currentState = state) {
     confirmingBulkDelete: currentState.confirmingBulkDelete,
   };
 }
+
 function openLanguagePrompt() {
   showDialog(
     'Choose your language / Elige tu idioma',
@@ -65,6 +66,7 @@ function openLanguagePrompt() {
     { focusTitle: true }
   );
 }
+
 function mountAiButton() {
   if (document.querySelector('#ai-fab')) return;
   const btn = document.createElement('button');
@@ -74,6 +76,22 @@ function mountAiButton() {
   btn.textContent = '✨ AI';
   btn.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:50;padding:12px 18px;border-radius:999px;border:none;background:#111;color:#fff;font-weight:600;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.25);';
   document.body.append(btn);
+}
+
+function mountDemoBanner() {
+  document.querySelector('#demo-banner')?.remove();
+  if (state.user) return;
+  const es = state.lang === 'es';
+  const banner = document.createElement('div');
+  banner.id = 'demo-banner';
+  banner.style.cssText = 'display:flex;align-items:center;justify-content:center;gap:12px;padding:10px 16px;background:#111;color:#fff;font-size:14px;flex-wrap:wrap;';
+  banner.innerHTML = `
+    <span>${es ? 'Estás en modo demo. Crea una cuenta gratis para guardar tus finanzas.' : 'You’re in Demo Mode. Create a free account to save your own finances.'}</span>
+    <button type="button" data-action="signup" style="padding:6px 12px;border-radius:6px;border:none;background:#fff;color:#111;font-weight:600;cursor:pointer;">
+      ${es ? 'Crear cuenta' : 'Sign up'}
+    </button>
+  `;
+  document.body.prepend(banner);
 }
 
 function openAiDialog(replyText = '') {
@@ -150,7 +168,12 @@ function render() {
   app.innerHTML = shell(state);
   document.title = state.page === 'overview' ? 'Vault — Money in focus' : `${pages.find(([key]) => key === state.page)[1]} — Vault Money`;
   mountAiButton();
+  mountDemoBanner();
 }
+
+function notify(message, type = '') {
+  clearTimeout(toastTimer);
+  toast.className = `toast visible ${type}`;
   toast.innerHTML = `${icon(type === 'error' ? 'circle' : 'check', 17)}<span>${esc(message)}</span>`;
   toastTimer = setTimeout(() => { toast.className = 'toast'; }, 4600);
 }
@@ -463,7 +486,7 @@ async function restoreBackup(form) {
 const restricted = new Set([...Object.keys(collections), 'import', 'settings', 'report', 'export-csv', 'backup', 'restore', 'reminders', 'toggle-select', 'select-all', 'clear-selection', 'request-bulk-delete', 'confirm-bulk-delete']);
 
 const actions = {
-  'set-lang''ai-open''ai-mic': control => {
+  'set-lang': control => {
     const lang = control.dataset.lang === 'es' ? 'es' : 'en';
     state.lang = lang;
     localStorage.setItem('vault_lang', lang);
@@ -471,6 +494,21 @@ const actions = {
     dialog.close();
     render();
     notify(lang === 'es' ? 'Idioma cambiado a Español.' : 'Language set to English.');
+  },
+  'ai-open': () => openAiDialog(),
+  'ai-mic': control => {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) { notify('Voice input is not supported in this browser.', 'error'); return; }
+    const rec = new SpeechRecognition();
+    rec.lang = state.lang === 'es' ? 'es-US' : 'en-US';
+    control.textContent = state.lang === 'es' ? '🎙️ Escuchando...' : '🎙️ Listening...';
+    rec.onresult = e => {
+      const input = document.querySelector('#ai-input');
+      if (input) input.value = e.results[0][0].transcript;
+      control.textContent = state.lang === 'es' ? '🎙️ Hablar' : '🎙️ Talk';
+    };
+    rec.onerror = () => { control.textContent = state.lang === 'es' ? '🎙️ Hablar' : '🎙️ Talk'; };
+    rec.start();
   },
   menu: () => {
     state.menu = !state.menu;
@@ -743,4 +781,5 @@ async function boot() {
       : 'That account link couldn’t be used. Sign in or request a new link.');
   }
 }
+
 void boot();
