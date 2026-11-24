@@ -16,6 +16,6 @@
     "tesseract.js": "7.0.0",
     "tesseract.js-core": "7.0.0",
     "@supabase/supabase-js": "^2.45.0",
-  },
+  }
   "devDependencies": { "drizzle-kit": "1.0.0-beta.22", "vite": "8.3.8" }
 }
