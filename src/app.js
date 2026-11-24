@@ -385,6 +385,15 @@ async function restoreBackup(form) {
 const restricted = new Set([...Object.keys(collections), 'import', 'settings', 'report', 'export-csv', 'backup', 'restore', 'reminders', 'toggle-select', 'select-all', 'clear-selection', 'request-bulk-delete', 'confirm-bulk-delete']);
 
 const actions = {
+  'set-lang': control => {
+    const lang = control.dataset.lang === 'es' ? 'es' : 'en';
+    state.lang = lang;
+    localStorage.setItem('vault_lang', lang);
+    document.documentElement.lang = lang;
+    dialog.close();
+    render();
+    notify(lang === 'es' ? 'Idioma cambiado a Español.' : 'Language set to English.');
+  },
   menu: () => {
     state.menu = !state.menu;
     render();
@@ -631,20 +640,28 @@ window.matchMedia('(max-width: 900px)').addEventListener('change', event => { if
 window.addEventListener('hashchange', () => { if (location.hash !== '#main' && getPage() !== state.page) navigate(getPage(), false); });
 
 async function boot() {
+  if (state.lang) document.documentElement.lang = state.lang;
   render();
+  const hash = location.hash || '';
+  const isRecovery = /type=recovery/.test(hash);
+  if (!state.lang && !isRecovery) openLanguagePrompt();
+
   try {
-    const hash = location.hash || '';
-    const isRecovery = /type=recovery/.test(hash);
     const isSignupConfirm = /type=signup|type=email_change/.test(hash);
     const user = await getCurrentUser();
     if (user) {
       if (isRecovery) { accountDialog('reset'); return; }
       const loaded = await load(user);
-      if (loaded && isSignupConfirm) notify('Email confirmed. Your workspace is ready.');
+      if (loaded && isSignupConfirm) {
+        notify(state.lang === 'es'
+          ? 'Correo confirmado. Tu espacio de trabajo está listo.'
+          : 'Email confirmed. Your workspace is ready.');
+      }
     }
   } catch {
-    accountDialog('login', 'That account link couldn’t be used. Sign in or request a new link.');
+    accountDialog('login', state.lang === 'es'
+      ? 'No se pudo usar ese enlace. Inicia sesión o solicita uno nuevo.'
+      : 'That account link couldn’t be used. Sign in or request a new link.');
   }
 }
-
 void boot();
