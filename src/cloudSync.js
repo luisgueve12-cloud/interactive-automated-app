@@ -1,10 +1,7 @@
-import { createClient } from '@supabase/supabase-js';
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
-const supabaseUrl =
-  import.meta.env?.VITE_SUPABASE_URL || 'https://pjlprqlsbxinltrbtdaf.supabase.co';
-const supabaseAnonKey =
-  import.meta.env?.VITE_SUPABASE_ANON_KEY ||
-  'sb_publishable_S1sdFn5vL9hALOmLaK2v7Q_EovZYGsE';
+const supabaseUrl = 'https://pjlprqlsbxinltrbtdaf.supabase.co';
+const supabaseAnonKey = 'sb_publishable_S1sdFn5vL9hALOmLaK2v7Q_EovZYGsE';
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   auth: {
@@ -18,6 +15,12 @@ export async function getCurrentUser() {
   const { data, error } = await supabase.auth.getUser();
   if (error) return null;
   return data?.user ?? null;
+}
+
+export async function refreshSession() {
+  const { data, error } = await supabase.auth.refreshSession();
+  if (error) return null;
+  return data?.session ?? null;
 }
 
 export async function signUpWithEmail(email, password) {
