@@ -3,7 +3,9 @@ export const categories = {
   transfer: ['Transfer in', 'up-right', 'sage'], investment: ['Investment', 'trend', 'sage'], other_income: ['Other income', 'up-right', 'sage'],
   food: ['Food & dining', 'coffee', 'sand'], groceries: ['Groceries', 'basket', 'sage'], transport: ['Transport', 'car', 'blue'],
   housing: ['Home & rent', 'home', 'lavender'], bills: ['Bills & utilities', 'bolt', 'sand'], shopping: ['Shopping', 'bag', 'rose'],
-  health: ['Health', 'heart', 'rose'], fun: ['Entertainment', 'play', 'lavender'], other: ['Other expense', 'dots', 'blue'],
+  health: ['Health', 'heart', 'rose'], fun: ['Entertainment', 'play', 'lavender'],
+  debt: ['Credit card & debt', 'wallet', 'sand'], transfer_out: ['Transfer out', 'switch', 'blue'],
+  other: ['Other expense', 'dots', 'blue'],
 };
 
 export const incomeCategories = ['salary', 'freelance', 'refund', 'transfer', 'investment', 'other_income'];
@@ -19,7 +21,22 @@ export const id = () => globalThis.crypto.randomUUID();
 export const keyFor = entry => `${entry.date}|${String(entry.name || '').trim().toLowerCase().replace(/\s+/g, ' ')}|${Math.round(entry.amount * 100)}`;
 export const total = (items, field = 'amount') => round(items.reduce((sum, item) => sum + Number(item[field] || 0), 0));
 export const percent = (part, whole) => whole > 0 ? Math.max(0, Math.round(part / whole * 100)) : 0;
-export const normalizeCategory = (category, amount) => (amount > 0 ? incomeCategories : spendCategories).includes(category) ? category : (amount > 0 ? 'other_income' : 'other');
+
+const categoryAliases = {
+  entertainment: 'fun',
+  subscriptions: 'bills',
+  travel: 'transport',
+  income: 'other_income',
+  credit_card: 'debt',
+  card_payment: 'debt',
+};
+
+export const normalizeCategory = (category, amount) => {
+  const mapped = categoryAliases[category] || (category === 'transfer' && amount < 0 ? 'transfer_out' : category);
+  return (amount > 0 ? incomeCategories : spendCategories).includes(mapped)
+    ? mapped
+    : (amount > 0 ? 'other_income' : 'other');
+};
 
 export const emptyWorkspace = () => ({ opening: 0, currency: 'USD', transactions: [], budgets: [], goals: [], bills: [], rules: [], debts: [], claims: [] });
 
@@ -40,6 +57,8 @@ export function validateWorkspace(data) {
 }
 
 const suggestions = {
+  debt: /credit\s*card|card\s*payment|payment\s*thank\s*you|autopay|chase\s*card|discover\s*e?-?pay|amex|capital\s*one|citi\s*card|loan\s*payment/,
+  transfer_out: /transfer\s*to|zelle|venmo|cash\s*app|branch\s*instant|instant\s*payout/,
   housing: /rent|mortgage|landlord|hoa|lease/,
   groceries: /market|grocer|aldi|trader joe|kroger|safeway|publix|heb|costco|whole foods|sprouts|food lion|wegmans/,
   food: /coffee|restaurant|dining|pizza|cafe|bakery|taco|deli|starbucks|dunkin|chipotle|mcdonald|wendy|burger|sushi|doordash|uber\s*eats|grubhub|bar|grill/,
@@ -48,14 +67,20 @@ const suggestions = {
   shopping: /amazon|target|store|outfitters|walmart|best buy|apple store|ikea|home depot|lowes|marshalls|tj\s*maxx|nordstrom/,
   health: /pharma|medical|fitness|gym|dental|cvs|walgreens|clinic|doctor|hospital|vision|therapy/,
   fun: /netflix|spotify|cinema|hulu|theatre|youtube|museum|disney|hbo|steam|playstation|xbox|ticket|concert|game/,
-  salary: /payroll|salary|direct deposit|wages| paycheck/,
-  freelance: /invoice|freelance|contractor|client|retainer|consulting/,
+  salary: /payroll|salary|direct deposit|wages|paycheck/,
+  freelance: /invoice|freelance|contractor|client|retainer|consulting|doordash|uber|veho/,
   refund: /refund|rebate|return|cashback|reimbursement/,
   investment: /dividend|interest|yield|brokerage|fidelity|vanguard|schwab/,
   transfer: /transfer|venmo|zelle|cash\s*app|wise/,
 };
 
 export function categorize(name, amount, rules = []) {
+  const merchant = String(name || '').toLowerCase();
+  const options = amount > 0 ? incomeCategories : spendCategories;
+  const safeRules = Array.isArray(rules) ? rules : [];
+  const rule = safeRules.find(item => item && item.enabled && options.includes(item.category) && typeof item.name === 'string' && merchant.includes(item.name.toLowerCase()));
+  return rule?.category || options.find(category => suggestions[category]?.test(merchant)) || options.at(-1);
+}export function categorize(name, amount, rules = []) {
   const merchant = String(name || '').toLowerCase();
   const options = amount > 0 ? incomeCategories : spendCategories;
   const safeRules = Array.isArray(rules) ? rules : [];
