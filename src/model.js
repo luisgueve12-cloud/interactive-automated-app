@@ -4,6 +4,7 @@ export const categories = {
   food: ['Food & dining', 'coffee', 'sand'], groceries: ['Groceries', 'basket', 'sage'], transport: ['Transport', 'car', 'blue'],
   housing: ['Home & rent', 'home', 'lavender'], bills: ['Bills & utilities', 'bolt', 'sand'], shopping: ['Shopping', 'bag', 'rose'],
   health: ['Health', 'heart', 'rose'], fun: ['Entertainment', 'play', 'lavender'],
+  savings: ['Savings transfer', 'target', 'sage'],
   debt: ['Credit card & debt', 'wallet', 'sand'], transfer_out: ['Transfer out', 'switch', 'blue'],
   other: ['Other expense', 'dots', 'blue'],
 };
@@ -29,6 +30,7 @@ const categoryAliases = {
   income: 'other_income',
   credit_card: 'debt',
   card_payment: 'debt',
+  savings_transfer: 'savings',
 };
 
 export const normalizeCategory = (category, amount) => {
@@ -57,12 +59,23 @@ export function validateWorkspace(data) {
 }
 
 const suggestions = {
-  debt: /credit\s*card|card\s*payment|payment\s*thank\s*you|autopay|chase\s*card|discover\s*e?-?pay|amex|capital\s*one|citi\s*card|loan\s*payment/,
-  transfer_out: /transfer\s*to|zelle|venmo|cash\s*app|branch\s*instant|instant\s*payout/,
+  savings: /online\s*transfer\s*to\s*sav|transfer\s*to\s*sav|to\s*savings|auto\s*save|autosave|savings\s*transfer/i,
+  debt: /credit\s*card|card\s*payment|payment\s*thank\s*you|autopay|chase\s*card|discover\s*e?-?pay|amex|capital\s*one|citi\s*card|loan\s*payment/i,
+  transfer_out: /transfer\s*to|zelle|venmo|cash\s*app|branch\s*instant|instant\s*payout/i,
   housing: /rent|mortgage|landlord|hoa|lease/,
   groceries: /market|grocer|aldi|trader joe|kroger|safeway|publix|heb|costco|whole foods|sprouts|food lion|wegmans/,
   food: /coffee|restaurant|dining|pizza|cafe|bakery|taco|deli|starbucks|dunkin|chipotle|mcdonald|wendy|burger|sushi|doordash|uber\s*eats|grubhub|bar|grill/,
   transport: /uber|lyft|metro|fuel|shell|parking|transit|gas|chevron|exxon|bp|mobil|amtrak|flight|airline|toll|ezpass/,
+  bills: /internet|electric|utility|water bill|phone bill|mobile plan|verizon|at&t|t-mobile|comcast|xfinity|duke energy|coned|insurance/,
+  shopping: /amazon|target|store|outfitters|walmart|best buy|apple store|ikea|home depot|lowes|marshalls|tj\s*maxx|nordstrom/,
+  health: /pharma|medical|fitness|gym|dental|cvs|walgreens|clinic|doctor|hospital|vision|therapy/,
+  fun: /netflix|spotify|cinema|hulu|theatre|youtube|museum|disney|hbo|steam|playstation|xbox|ticket|concert|game/,
+  salary: /payroll|salary|direct deposit|wages|paycheck/,
+  freelance: /invoice|freelance|contractor|client|retainer|consulting|doordash|uber|veho/,
+  refund: /refund|rebate|return|cashback|reimbursement/,
+  investment: /dividend|interest|yield|brokerage|fidelity|vanguard|schwab/,
+  transfer: /transfer|venmo|zelle|cash\s*app|wise/,
+};
   bills: /internet|electric|utility|water bill|phone bill|mobile plan|verizon|at&t|t-mobile|comcast|xfinity|duke energy|coned|insurance/,
   shopping: /amazon|target|store|outfitters|walmart|best buy|apple store|ikea|home depot|lowes|marshalls|tj\s*maxx|nordstrom/,
   health: /pharma|medical|fitness|gym|dental|cvs|walgreens|clinic|doctor|hospital|vision|therapy/,
