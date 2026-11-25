@@ -26,6 +26,8 @@ const state = {
   user: null,
   revision: 0,
   range: '1M',
+  periodMode: 'month',
+  periodValue: '',
   search: '',
   filter: 'all',
   category: '',
@@ -524,6 +526,12 @@ const actions = {
   close: () => { if (dialog.dataset.busy !== 'true') dialog.close(); },
   privacy: () => { state.hidden = !state.hidden; render(); document.querySelector('[data-action="privacy"]')?.focus(); },
   'chart-range': control => { state.range = control.dataset.range; render(); document.querySelector(`[data-range="${state.range}"]`)?.focus(); },
+  'period-mode': control => {
+    state.periodMode = control.dataset.mode === 'year' ? 'year' : 'month';
+    state.periodValue = '';
+    state.listLimit = 50;
+    render();
+  },
   'chart-point': control => { document.querySelector('.plot-detail').textContent = control.dataset.detail; },
   'calendar-month': control => {
     state.calendarOffset = Math.max(-120, Math.min(120, state.calendarOffset + Number(control.dataset.step)));
@@ -708,7 +716,11 @@ document.addEventListener('change', event => {
   const target = event.target;
   if (target.id === 'import-files') void importFiles([...target.files]);
   else if (target.id === 'category-filter') { state.category = target.value; setFilter(); }
-  else if (target.id === 'debt-strategy' || target.name === 'extra') {
+  else if (target.id === 'period-select') {
+    state.periodValue = target.value;
+    state.listLimit = 50;
+    render();
+  } else if (target.id === 'debt-strategy' || target.name === 'extra') {
     const selector = target.id ? '#debt-strategy' : '[name="extra"]';
     if (target.name === 'extra') state.extra = Math.max(0, Math.min(1e6, Number(target.value) || 0));
     else state.strategy = target.value;
