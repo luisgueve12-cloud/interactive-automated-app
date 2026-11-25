@@ -80,12 +80,6 @@ export function categorize(name, amount, rules = []) {
   const safeRules = Array.isArray(rules) ? rules : [];
   const rule = safeRules.find(item => item && item.enabled && options.includes(item.category) && typeof item.name === 'string' && merchant.includes(item.name.toLowerCase()));
   return rule?.category || options.find(category => suggestions[category]?.test(merchant)) || options.at(-1);
-}export function categorize(name, amount, rules = []) {
-  const merchant = String(name || '').toLowerCase();
-  const options = amount > 0 ? incomeCategories : spendCategories;
-  const safeRules = Array.isArray(rules) ? rules : [];
-  const rule = safeRules.find(item => item && item.enabled && options.includes(item.category) && typeof item.name === 'string' && merchant.includes(item.name.toLowerCase()));
-  return rule?.category || options.find(category => suggestions[category]?.test(merchant)) || options.at(-1);
 }
 
 export function upcoming(bills, now = new Date()) {
@@ -158,7 +152,6 @@ export function spendingAlerts(workspace, now = new Date()) {
   const summary = summarize(workspace, now);
   const alerts = [];
 
-  // 1. Budget threshold / over-budget alerts
   for (const budget of Array.isArray(workspace?.budgets) ? workspace.budgets : []) {
     const spent = summary.expenseByCategory[budget.id] || 0;
     const pct = percent(spent, budget.amount);
@@ -180,7 +173,6 @@ export function spendingAlerts(workspace, now = new Date()) {
     }
   }
 
-  // 2. Merchant spend spikes vs prior month
   const currentMerchantTotals = new Map();
   const prevMerchantTotals = new Map();
   for (const item of summary.entries.filter(entry => entry.amount < 0)) {
@@ -193,11 +185,11 @@ export function spendingAlerts(workspace, now = new Date()) {
   const prevEntries = summary.byDate.filter(item => item.date.startsWith(summary.previous) && item.amount < 0);
   for (const item of prevEntries) {
     const key = item.name.trim().toLowerCase();
-    prevMerchantTotals.set(key, round((prevMerchantTotals.get(key)?.amount || 0) + Math.abs(item.amount)));
+    prevMerchantTotals.set(key, round((prevMerchantTotals.get(key) || 0) + Math.abs(item.amount)));
   }
 
   for (const [key, curr] of currentMerchantTotals.entries()) {
-    const prev = prevMerchantTotals.get(key)?.amount || 0;
+    const prev = prevMerchantTotals.get(key) || 0;
     if (prev >= 25 && curr.amount >= prev * 1.4 && curr.amount - prev >= 20) {
       alerts.push({
         id: `merchant-spike-${key}`,
