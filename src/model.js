@@ -76,16 +76,6 @@ const suggestions = {
   investment: /dividend|interest|yield|brokerage|fidelity|vanguard|schwab/,
   transfer: /transfer|venmo|zelle|cash\s*app|wise/,
 };
-  bills: /internet|electric|utility|water bill|phone bill|mobile plan|verizon|at&t|t-mobile|comcast|xfinity|duke energy|coned|insurance/,
-  shopping: /amazon|target|store|outfitters|walmart|best buy|apple store|ikea|home depot|lowes|marshalls|tj\s*maxx|nordstrom/,
-  health: /pharma|medical|fitness|gym|dental|cvs|walgreens|clinic|doctor|hospital|vision|therapy/,
-  fun: /netflix|spotify|cinema|hulu|theatre|youtube|museum|disney|hbo|steam|playstation|xbox|ticket|concert|game/,
-  salary: /payroll|salary|direct deposit|wages|paycheck/,
-  freelance: /invoice|freelance|contractor|client|retainer|consulting|doordash|uber|veho/,
-  refund: /refund|rebate|return|cashback|reimbursement/,
-  investment: /dividend|interest|yield|brokerage|fidelity|vanguard|schwab/,
-  transfer: /transfer|venmo|zelle|cash\s*app|wise/,
-};
 
 export function categorize(name, amount, rules = []) {
   const merchant = String(name || '').toLowerCase();
