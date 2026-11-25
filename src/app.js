@@ -27,6 +27,17 @@ const state = {
   revision: 0,
   range: '1M',
   periodMode: 'month',
+  'stat-filter': control => {
+    const stat = control.dataset.stat;
+    state.search = '';
+    state.listLimit = 50;
+    if (stat === 'income') { state.filter = 'income'; state.category = ''; }
+    else if (stat === 'expenses') { state.filter = 'expenses'; state.category = ''; }
+    else if (stat === 'debt') { state.filter = 'all'; state.category = 'debt'; }
+    else if (stat === 'savings') { state.filter = 'all'; state.category = 'savings'; }
+    if (state.page !== 'transactions') navigate('transactions');
+    else render();
+  },
   periodValue: '',
   search: '',
   filter: 'all',
