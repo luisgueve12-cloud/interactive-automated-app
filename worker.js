@@ -27,7 +27,6 @@ async function callGemini(apiKey, payload) {
           continue;
         }
         lastError = data?.error?.message || `Gemini error (${res.status})`;
-        // Skip to next model on high demand, rate limit, or unsupported model
         if (res.status !== 503 && res.status !== 429 && res.status !== 404) {
           throw new Error(lastError);
         }
@@ -42,6 +41,7 @@ async function callGemini(apiKey, payload) {
   }
   throw new Error(lastError);
 }
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -95,28 +95,51 @@ For transactions: expenses MUST be negative numbers (e.g., -15), income MUST be 
         const apiKey = env.GEMINI_API_KEY;
         if (!apiKey) return Response.json({ error: 'Missing GEMINI_API_KEY in Cloudflare.' }, { status: 500 });
 
-        const { filename = 'statement', mimeType = 'application/pdf', data } = await request.json();
+        const { filename = 'statement', mimeType = 'application/pdf', data, knownAccounts = [] } = await request.json();
         if (!data) return Response.json({ error: 'No file data provided.' }, { status: 400 });
 
-        const systemPrompt = `You are a bank statement parser for a personal finance app.
-Extract EVERY real transaction from the attached bank or credit card statement.
+        const systemPrompt = `You are a universal bank and credit card statement parser for a personal finance app.
+Read the attached statement, identify the exact bank/issuer and whether it is a bank account or a credit card, and extract EVERY real transaction.
 
-Rules:
-1. Clean up merchant names (e.g. "POS DEBIT UBER EATS 8492" -> "Uber Eats").
-2. Format every date as YYYY-MM-DD. Use the statement year if only MM/DD is shown.
-3. Expenses, purchases, fees, and withdrawals MUST be negative numbers (e.g., -42.50).
-4. Deposits, payroll, refunds, and credits MUST be positive numbers (e.g., 1250.00).
-5. Ignore summary lines, opening/ending balances, and page headers.
-6. Assign each transaction the best category from: housing, food, transport, bills, health, shopping, entertainment, subscriptions, travel, debt, income, transfer, other.
-7. If this is a credit card statement with a New Balance / Statement Balance, include it in "debtUpdates". Otherwise return an empty array.
+Known user accounts (match these exact names if the statement belongs to one of them):
+${JSON.stringify(knownAccounts)}
+
+Step 1 — Account Detection:
+- Read headers, logos, footers, and account summaries to identify:
+  - "institution": e.g. "Chase", "Discover", "DoorDash", "Uber Pro / Branch", "Bank of America", etc.
+  - "accountType": MUST be one of "checking", "savings", or "credit_card".
+    * Credit card indicators: "New Balance", "Minimum Payment Due", "Credit Limit", "APR", "Cashback Bonus", "Statement Balance", "Purchases & Adjustments".
+    * Checking/Savings indicators: "Beginning Balance", "Ending Balance", "Deposits and Additions", "ATM & Debit Card Withdrawals", "Direct Deposit", "Routing Number".
+  - "accountName": Clean, specific label combining institution + product/type (e.g., "Chase Checking", "DoorDash Checking", "Uber Branch Pro Checking", "Chase Credit Card", "Discover Credit Card").
+  - "last4": Last 4 digits of the account/card number if shown, otherwise "".
+  - "endingBalance": Ending or Statement Balance as a positive number, or null if not shown.
+  - "minimumPayment": Minimum payment due (credit cards only), or null.
+  - "apr": Purchase APR percentage (credit cards only), or null.
+
+Step 2 — Transaction Rules:
+1. Clean up merchant names (e.g., "POS DEBIT UBER EATS 8492" -> "Uber Eats").
+2. Format every date as YYYY-MM-DD. Use the statement period year if only MM/DD is shown.
+3. Sign rules:
+   - On CHECKING/SAVINGS: purchases, debit charges, fees, and withdrawals MUST be negative (-). Payroll, gig payouts (DoorDash, Uber, Veho), deposits, and refunds MUST be positive (+).
+   - On CREDIT CARDS: purchases, fees, and interest MUST be negative (-). Card payments, statement credits, and refunds MUST be positive (+).
+4. Categorize accurately using ONLY: housing, food, transport, bills, health, shopping, entertainment, subscriptions, travel, debt, income, transfer, other.
+   - Payments to a credit card from checking (e.g. "Payment to Chase Card", "Discover E-Payment") MUST be categorized as "debt".
+   - Transfers between the user's own accounts (e.g. "Transfer to Checking", "Branch Instant Payout") MUST be categorized as "transfer".
+5. Ignore summary rows, opening/ending balance lines, and page headers.
 
 Return ONLY valid JSON matching this exact shape:
 {
+  "account": {
+    "institution": "Chase",
+    "accountName": "Chase Credit Card",
+    "accountType": "credit_card",
+    "last4": "4321",
+    "endingBalance": 1240.55,
+    "minimumPayment": 35,
+    "apr": 21.99
+  },
   "entries": [
-    { "name": "Uber Eats", "amount": -24.50, "date": "2026-03-14", "category": "food" }
-  ],
-  "debtUpdates": [
-    { "name": "Chase Sapphire", "statementBalance": 1240.55, "netActivityDelta": 0 }
+    { "name": "Amazon", "amount": -42.74, "date": "2026-03-14", "category": "shopping" }
   ],
   "notices": []
 }`;
@@ -127,7 +150,7 @@ Return ONLY valid JSON matching this exact shape:
               role: 'user',
               parts: [
                 { inlineData: { mimeType, data } },
-                { text: `Parse all transactions and balances from this statement file: ${filename}` },
+                { text: `Detect the bank/card account and parse all transactions from: ${filename}` },
               ],
             },
           ],
