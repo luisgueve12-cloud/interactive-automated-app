@@ -1,4 +1,4 @@
-const MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+const MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-3.8-flash'];
 
 async function callGemini(apiKey, payload) {
   let lastError = 'Gemini API error.';
