@@ -1,29 +1,47 @@
-const MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-3.8-flash'];
+const MODELS = [
+  'gemini-3.1-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+];
 
 async function callGemini(apiKey, payload) {
   let lastError = 'Gemini API error.';
-  for (const model of MODELS) {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+  for (let round = 0; round < 3; round++) {
+    for (const model of MODELS) {
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          }
+        );
+        const data = await res.json();
+        if (res.ok) {
+          const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+          if (rawText) return JSON.parse(rawText);
+          lastError = 'AI returned an empty response.';
+          continue;
+        }
+        lastError = data?.error?.message || `Gemini error (${res.status})`;
+        // Skip to next model on high demand, rate limit, or unsupported model
+        if (res.status !== 503 && res.status !== 429 && res.status !== 404) {
+          throw new Error(lastError);
+        }
+      } catch (err) {
+        lastError = err.message || lastError;
       }
-    );
-    const data = await res.json();
-    if (res.ok) {
-      const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (rawText) return JSON.parse(rawText);
-      lastError = 'AI returned an empty response.';
-      continue;
     }
-    lastError = data?.error?.message || `Gemini error (${res.status})`;
-    if (res.status !== 503 && res.status !== 429) break;
+    if (round < 2) {
+      const waitMs = 1500 * Math.pow(2, round) + Math.floor(Math.random() * 500);
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
   }
   throw new Error(lastError);
 }
-
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
