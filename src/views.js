@@ -198,7 +198,7 @@ function flowChart(state, summary, format) {
     : asDate(`${summary.periodValue}-28`);
   const monthly = isYearly || range !== '1M';
 
-  const periods = isYearly
+  let periods = isYearly
     ? Array.from({ length: 12 }, (_, index) => {
         const start = new Date(Number(summary.periodValue), index, 1, 12);
         const end = new Date(Number(summary.periodValue), index + 1, 0, 12);
@@ -216,6 +216,9 @@ function flowChart(state, summary, format) {
           return { start, end, label: dateLabel(end) };
         });
 
+  // Don't plot periods that haven't started yet; they read as a collapse to zero. Keep them only if too few points remain for a line.
+  const started = periods.filter(period => period.start <= summary.today);
+  if (started.length >= 2) periods = started;
   for (const period of periods) {
     const entries = summary.byDate.filter(item => !isNonExpenseTransfer(item) && item.date >= period.start && item.date <= period.end);
     period.income = total(entries.filter(item => item.amount > 0));
