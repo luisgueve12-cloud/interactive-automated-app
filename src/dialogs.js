@@ -5,7 +5,7 @@ import { unusedBudgetCategories } from './views.js';
 export function showDialog(title, description, content, { wide = false, focusTitle = false } = {}) {
   const dialog = document.querySelector('#dialog');
   dialog.className = wide ? 'dialog-wide' : '';
-  dialog.innerHTML = `<div class="dialog-head"><div><p class="dialog-eyebrow">${icon('vault', 13)} VAULT MONEY</p><h2 id="dialog-title" tabindex="-1">${title}</h2>${description ? `<p>${description}</p>` : ''}</div>${iconButton('Close dialog', 'close', 'close')}</div>${content}`;
+  dialog.innerHTML = `<div class="dialog-head"><div><p class="dialog-eyebrow">${icon('vault', 13)} Vault Money</p><h2 id="dialog-title" tabindex="-1">${title}</h2>${description ? `<p>${description}</p>` : ''}</div>${iconButton('Close dialog', 'close', 'close')}</div>${content}`;
   if (!dialog.open) dialog.showModal();
   dialog.scrollTop = 0;
   (dialog.querySelector(focusTitle ? '#dialog-title' : 'input:not([type=hidden], [type=file]), select') || dialog.querySelector('.dialog-head button'))?.focus({ preventScroll: true });
@@ -55,7 +55,7 @@ export function settingsDialog(state) {
   return showDialog('Workspace settings', state.user ? `Signed in as ${esc(state.user.email || state.user.name || 'a Vault member')}.` : 'You’re exploring with sample data. Changes reset when you refresh.', `<form data-form="settings">
     <div class="form-grid">${field('Display currency', `<select name="currency">${options(currencies.map(currency => [currency, currency]), state.workspace.currency)}</select>`, 'Changes the label, not the values.')}${field('Opening balance', number('opening', state.workspace.opening, -1e10), 'Balance before your first tracked entry.')}</div>${fieldError}${formActions('Save settings')}
     </form><div class="settings-actions"><p class="dialog-eyebrow">YOUR WORKSPACE</p>
-      ${state.user ? button('Download backup', 'backup', 'download') + button('Restore backup', 'restore', 'upload') + button('Sign out', 'logout', 'right') : button('Sign in to save', 'account', 'lock', 'primary') + button('Reset demo', 'reset-demo', 'right')}
+      ${state.user ? button('Download backup', 'backup', 'download') + button('Restore backup', 'restore', 'upload') + button('Start from zero', 'start-over', 'close', 'danger') + button('Sign out', 'logout', 'right') : button('Sign in to save', 'account', 'lock', 'primary') + button('Reset demo', 'reset-demo', 'right') + button('Start from zero', 'start-over', 'close', 'danger')}
     </div>`);
 }
 

@@ -77,8 +77,8 @@ function mountAiButton() {
   btn.id = 'ai-fab';
   btn.type = 'button';
   btn.dataset.action = 'ai-open';
-  btn.textContent = '✨ AI';
-  btn.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:50;padding:12px 18px;border-radius:999px;border:none;background:#111;color:#fff;font-weight:600;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.25);';
+  btn.innerHTML = `${icon('sparkle', 16)}<span>Ask AI</span>`;
+  btn.setAttribute('aria-label', 'Ask the AI assistant');
   document.body.append(btn);
 }
 
@@ -500,7 +500,7 @@ async function restoreBackup(form) {
   dialog.close();
 }
 
-const restricted = new Set([...Object.keys(collections), 'import', 'settings', 'report', 'export-csv', 'backup', 'restore', 'reminders', 'toggle-select', 'select-all', 'clear-selection', 'request-bulk-delete', 'confirm-bulk-delete']);
+const restricted = new Set([...Object.keys(collections), 'import', 'settings', 'report', 'export-csv', 'backup', 'restore', 'reminders', 'start-over', 'confirm-start-over', 'toggle-select', 'select-all', 'clear-selection', 'request-bulk-delete', 'confirm-bulk-delete']);
 
 const actions = {
   undo: async () => { const run = undoAction; undoAction = null; toast.className = 'toast'; if (run) await run(); },
@@ -639,6 +639,22 @@ const actions = {
     render();
     dialog.close();
     notify('Demo reset.');
+  },
+  'start-over': () => showDialog('Start from zero', state.user ? 'This erases every transaction, budget, goal, bill, debt and rule in your private workspace. Download a backup first if you might want them back. You can undo right after.' : 'This clears the sample data so you can start with an empty workspace.', `<div class="dialog-actions">${state.user ? button('Download backup', 'backup', 'download') : ''}<span class="spacer"></span>${button('Cancel', 'close')}${button('Erase everything', 'confirm-start-over', 'check', 'danger')}</div>`),
+  'confirm-start-over': async () => {
+    const previous = structuredClone(state.workspace);
+    const blank = { ...emptyWorkspace(), currency: previous.currency };
+    state.selectedIds.clear();
+    pendingDebtUpdates = [];
+    if (state.user) {
+      await save(next => Object.assign(next, blank), 'Workspace cleared. You’re starting from zero.', () => save(next => Object.assign(next, previous), 'Your data is back.'));
+    } else {
+      state.workspace = blank;
+      state.confirmingBulkDelete = false;
+      render();
+      notify('Workspace cleared.', '', () => { state.workspace = previous; render(); notify('Your data is back.'); });
+    }
+    if (dialog.open) dialog.close();
   },
   import: () => importDialog(),
   sample: () => download('vault-sample.csv', `date,description,amount\n${dayDate()},Saturday Coffee,-5.75\n${dayDate()},Sample Payroll,1265.42\n`, 'text/csv;charset=utf-8'),
