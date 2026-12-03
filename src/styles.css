@@ -336,6 +336,20 @@ dialog input[type="file"]::file-selector-button { min-height: 44px; margin-inlin
 .page-body { animation: enter .33s ease-out; }
 @keyframes enter { from { opacity: .65; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 
+.change-card, .networth-card { display: grid; gap: 12px; padding: 18px; }
+.change-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.change-grid dt { color: var(--muted); font-size: 11px; font-weight: 750; }
+.change-grid dd { margin: 3px 0 0; display: grid; gap: 2px; font-weight: 800; color: var(--heading); font-variant-numeric: tabular-nums; }
+.change-grid small { color: var(--muted); font-weight: 650; }
+.delta { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-weight: 750; }
+.delta.good { color: var(--green-deep); } .delta.bad { color: var(--danger, #a8453d); } .delta.flat { color: var(--muted); }
+.change-label { margin: 0; color: var(--muted); font-size: 12px; font-weight: 650; }
+.change-moves, .account-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.change-moves li, .account-list li { display: flex; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+.change-moves li:last-child, .account-list li:last-child { border-bottom: 0; }
+.networth-total { font: 500 34px/1 var(--serif); letter-spacing: -.04em; color: var(--heading); font-variant-numeric: tabular-nums; }
+.networth-total.negative { color: var(--danger, #a8453d); }
+.account-list .debt { color: var(--muted-deep); }
 .bottom-nav { display: none; }
 @media (min-width: 1530px) {
   .layout { grid-template-columns: 245px minmax(0, 1fr); }

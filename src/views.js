@@ -1,4 +1,4 @@
-import { asDate, categories, dayDate, dateLabel, forecastDebt, guessBills, merchantRankings, moveDate, percent, spendCategories, spendingAlerts, summarize, total } from './model.js';
+import { accountBalances, asDate, categories, dayDate, dateLabel, forecastDebt, guessBills, merchantRankings, monthlyChange, moveDate, percent, spendCategories, spendingAlerts, summarize, sumMoney, total } from './model.js';
 import { badge, bulkActionBar, button, cardHeader, catIcon, catName, categoryOptions, empty, esc, gauge, goalCard, icon, iconButton, initials, input, merchantRankingsCard, moneyFormatter, spendingAlertsCard, tag, transactionRow } from './ui.js';
 
 export const pages = [
@@ -100,8 +100,8 @@ export function buildPeriodSummary(state) {
 
   const curr = calcTotals(entries);
   const prev = calcTotals(prevEntries);
-  const totalDebt = (state.workspace.debts || []).reduce((sum, d) => sum + Math.max(0, Number(d.balance) || 0), 0);
-  const allSavingsTransfers = (base.byDate || []).filter(isSavingsTransfer).reduce((sum, item) => sum + Math.abs(item.amount), 0);
+  const totalDebt = sumMoney((state.workspace.debts || []).map(d => Math.max(0, Number(d.balance) || 0)));
+  const allSavingsTransfers = sumMoney((base.byDate || []).filter(isSavingsTransfer).map(item => Math.abs(item.amount)));
 
   return {
     ...base,
@@ -258,6 +258,29 @@ function flowChart(state, summary, format) {
     </section>`;
 }
 
+function changeCard(state, format) {
+  if (state.hidden) return `<section class="card change-card">${cardHeader('What changed', 'Month so far vs. the same days last month')}${empty('eye-off', 'Hidden', 'Reveal amounts to see this.')}</section>`;
+  const change = monthlyChange(state.workspace, new Date());
+  const delta = (now, before, goodWhenUp) => {
+    const diff = Math.round((now - before) * 100) / 100;
+    if (!diff) return '<span class="delta flat">no change</span>';
+    const good = (diff > 0) === goodWhenUp;
+    return `<span class="delta ${good ? 'good' : 'bad'}">${icon(diff > 0 ? 'up-right' : 'down-right', 13)} ${format(Math.abs(diff), 0)}</span>`;
+  };
+  const moves = change.moves.map(move => `<li><span>${catName(move.category)}</span><span>${delta(move.current, move.prior, false)}</span></li>`).join('');
+  return `<section class="card change-card">${cardHeader('What changed', 'Month so far vs. the same days last month')}
+    <dl class="change-grid"><div><dt>Income</dt><dd>${format(change.income, 0)} ${delta(change.income, change.priorIncome, true)}</dd></div><div><dt>Spending</dt><dd>${format(change.spend, 0)} ${delta(change.spend, change.priorSpend, false)}</dd></div><div><dt>Saved</dt><dd>${format(change.net, 0)}${change.savingsRate === null ? '' : ` <small>${change.savingsRate}% of income</small>`}</dd></div></dl>
+    ${moves ? `<p class="change-label">Biggest category moves</p><ul class="change-moves">${moves}</ul>` : '<p class="change-label">Nothing to compare yet. Log a few transactions.</p>'}</section>`;
+}
+
+function netWorthCard(state, format) {
+  if (state.hidden) return `<section class="card networth-card">${cardHeader('Net worth', 'Accounts minus debt')}${empty('eye-off', 'Hidden', 'Reveal amounts to see this.')}</section>`;
+  const worth = accountBalances(state.workspace);
+  return `<section class="card networth-card">${cardHeader('Net worth', 'Accounts minus debt')}
+    <div class="networth-total ${worth.netWorth < 0 ? 'negative' : ''}">${format(worth.netWorth)}</div>
+    <ul class="account-list">${worth.rows.map(row => `<li><span>${esc(row.name)}</span><strong>${format(row.balance)}</strong></li>`).join('')}${worth.debt ? `<li class="debt"><span>Debt owed</span><strong>−${format(worth.debt)}</strong></li>` : ''}</ul></section>`;
+}
+
 function overview(state, summary, format) {
   const recent = summary.entries.slice(0, 5);
   const topSpending = Object.entries(summary.expenseByCategory).filter(([, value]) => value > 0).sort((left, right) => right[1] - left[1]);
@@ -288,6 +311,7 @@ function overview(state, summary, format) {
       <section class="card safe-card"><div class="safe-top">${badge('shield', 'sage')}<div><h2>Safe to spend</h2><p>Estimated daily allowance</p></div>${iconButton('How the allowance is calculated', 'safe-explainer', 'circle')}</div>
         <div class="safe-amount">${format(summary.safe)}</div><div class="safe-caption">per day for the rest of ${dateLabel(summary.today, { month: 'long' })}</div>
         <div class="safe-foot"><span><i></i> ${summary.remaining} ${summary.remaining === 1 ? 'day' : 'days'} remaining</span><button type="button" data-action="goto" data-page-target="budgets">View plan ${icon('chevron', 13)}</button></div></section>
+      ${netWorthCard(state, format)}${changeCard(state, format)}
       <section class="card alerts-card">${cardHeader('Spending alerts', 'Budget limits and merchant spikes')}${state.hidden ? empty('eye-off', 'Alerts hidden', 'Reveal amounts to view spending alerts.') : spendingAlertsCard(alerts)}</section>
       <section class="card rankings-card">${cardHeader('Top merchants', `Highest spend (${summary.periodLabel})`)}${state.hidden ? empty('eye-off', 'Rankings hidden', 'Reveal amounts to view merchant rankings.') : merchantRankingsCard(rankings, format)}</section>
       <section class="insight-card"><div class="insight-head">${icon('sparkle', 17)}<span>VAULT INSIGHT</span></div><h2>${nearBill ? 'A little heads-up.' : leading.length ? 'Meet your top category.' : 'Start with the basics.'}</h2><p>${nearBill ? `<strong>${esc(nearBill.name)}</strong> is due ${dateDelta === 0 ? 'today' : dateDelta === 1 ? 'tomorrow' : `on ${dateLabel(nearBill.date)}`} for <strong>${format(nearBill.amount)}</strong>.` : leading.length ? `<strong>${catName(leading[0][0])}</strong> makes up ${percent(leading[0][1], summary.cashOut)}% of ${esc(summary.periodLabel)} spending.` : 'Add recurring bills to see what’s coming up before you spend.'}</p>
@@ -358,7 +382,7 @@ function billsCalendar(state, summary, format) {
 function budgets(state, summary, format) {
   const multiplier = summary.periodMode === 'year' ? 12 : 1;
   const planned = total(state.workspace.budgets) * multiplier;
-  const tracked = state.workspace.budgets.reduce((sum, item) => sum + (summary.expenseByCategory[item.id] || 0), 0);
+  const tracked = sumMoney(state.workspace.budgets.map(item => summary.expenseByCategory[item.id] || 0));
   return `<div class="secondary-grid"><section class="card feature-card">${cardHeader(summary.periodMode === 'year' ? 'Yearly budgets' : 'Monthly budgets', `Your category limits for ${summary.periodLabel}.`)}
     ${state.workspace.budgets.length ? state.workspace.budgets.map(item => {
       const limit = item.amount * multiplier;
@@ -395,7 +419,7 @@ function automations(state, summary, format) {
 
 export function challengeItems(state) {
   const today = dayDate();
-  const totalDebt = (state.workspace.debts || []).reduce((sum, item) => sum + Math.max(0, Number(item.balance) || 0), 0);
+  const totalDebt = sumMoney((state.workspace.debts || []).map(item => Math.max(0, Number(item.balance) || 0)));
   const hasCardPayment = (state.workspace.transactions || []).some(item => item.isCardPayment || CARD_PAY_RE.test(item.name || ''));
   return [
     { id: 'setup', type: 'setup', icon: 'switch', title: 'Log your first transaction', body: 'The first small step toward a clearer picture.', done: state.workspace.transactions.length > 0, points: 30 },

@@ -20,7 +20,11 @@ export const validDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{
 export const round = amount => Math.round((amount + Number.EPSILON) * 100) / 100;
 export const id = () => globalThis.crypto.randomUUID();
 export const keyFor = entry => `${entry.date}|${String(entry.name || '').trim().toLowerCase().replace(/\s+/g, ' ')}|${Math.round(entry.amount * 100)}`;
-export const total = (items, field = 'amount') => round(items.reduce((sum, item) => sum + Number(item[field] || 0), 0));
+// Stored values are dollars with at most 2 decimals (validateWorkspace enforces it). Every sum is done in whole cents so floats never drift.
+export const toCents = value => Math.round((Number(value) || 0) * 100);
+export const fromCents = cents => cents / 100;
+export const sumMoney = values => fromCents(values.reduce((sum, value) => sum + toCents(value), 0));
+export const total = (items, field = 'amount') => sumMoney(items.map(item => item[field]));
 export const percent = (part, whole) => whole > 0 ? Math.max(0, Math.round(part / whole * 100)) : 0;
 
 const categoryAliases = {
@@ -271,4 +275,47 @@ export function demoWorkspace(now = new Date()) {
     rules: [{ id: 'coffee', name: 'coffee', category: 'food', enabled: true }, { id: 'payroll', name: 'payroll', category: 'salary', enabled: true }],
     debts: [{ id: 'student', name: 'Student loan', balance: 3200, minimum: 150, apr: 4.45 }],
   };
+}
+
+// Month-to-date versus the same stretch of the previous month, with the categories that moved most.
+export function monthlyChange(workspace, now = new Date()) {
+  const today = dayDate(now);
+  const month = today.slice(0, 7);
+  const previous = dayDate(new Date(now.getFullYear(), now.getMonth() - 1, 1)).slice(0, 7);
+  const day = now.getDate();
+  const txs = (workspace?.transactions || []).filter(item => item.date <= today);
+  const slice = (prefix, limit) => txs.filter(item => item.date.startsWith(prefix) && Number(item.date.slice(-2)) <= limit);
+  const current = slice(month, 31), prior = slice(previous, day);
+  const income = list => total(list.filter(item => item.amount > 0));
+  const spend = list => Math.abs(total(list.filter(item => item.amount < 0)));
+  const byCategory = list => {
+    const map = new Map();
+    for (const item of list.filter(entry => entry.amount < 0)) map.set(item.category, sumMoney([map.get(item.category) || 0, -item.amount]));
+    return map;
+  };
+  const now_ = byCategory(current), then = byCategory(prior);
+  const moves = [...new Set([...now_.keys(), ...then.keys()])]
+    .map(category => ({ category, current: now_.get(category) || 0, prior: then.get(category) || 0, change: sumMoney([now_.get(category) || 0, -(then.get(category) || 0)]) }))
+    .filter(move => move.change !== 0)
+    .sort((a, b) => Math.abs(b.change) - Math.abs(a.change));
+  const out = { income: income(current), spend: spend(current), priorIncome: income(prior), priorSpend: spend(prior), moves: moves.slice(0, 4) };
+  out.net = sumMoney([out.income, -out.spend]);
+  out.savingsRate = out.income > 0 ? Math.round(out.net / out.income * 100) : null;
+  return out;
+}
+
+// Balance per account (from the "[Account] name" prefix the importer adds), plus net worth after card and loan debt.
+export function accountBalances(workspace, now = new Date()) {
+  const today = dayDate(now);
+  const accounts = new Map();
+  for (const item of (workspace?.transactions || []).filter(entry => entry.date <= today)) {
+    const label = item.name.match(/^\[([^\]]+)\]/)?.[1] || 'Main';
+    accounts.set(label, sumMoney([accounts.get(label) || 0, item.amount]));
+  }
+  accounts.set('Main', sumMoney([accounts.get('Main') || 0, workspace?.opening || 0]));
+  if (accounts.get('Main') === 0 && accounts.size > 1) accounts.delete('Main');
+  const rows = [...accounts].map(([name, balance]) => ({ name, balance })).sort((a, b) => b.balance - a.balance);
+  const debt = total((workspace?.debts || []).map(d => ({ amount: Math.max(0, d.balance) })));
+  const cash = sumMoney(rows.map(row => row.balance));
+  return { rows, cash, debt, netWorth: sumMoney([cash, -debt]) };
 }

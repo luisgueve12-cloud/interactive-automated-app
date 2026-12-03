@@ -7,7 +7,9 @@ Personal finance workspace: transactions, budgets, bills calendar, savings goals
 - `npm run build` -> `dist/`
 - `npm test` runs Vitest (money, validation, tile filters). No lint or typecheck yet.
 - Node >= 24 (`engines`).
-- The dev server runs only the frontend in demo mode. `/api/*` routes do not exist under `vite dev`, so AI chat and statement import fail locally.
+- `npm run dev:full` builds and runs the real Worker locally (AI chat + import work; put `GEMINI_API_KEY=...` in `.dev.vars`, which is gitignored). Must be signed in.
+- Money: stored as dollars with 2 decimals; all sums go through `sumMoney` (whole cents) in `src/model.js`. Never `+` money floats directly.
+- Plain `npm run dev` runs only the frontend in demo mode. `/api/*` routes do not exist under `vite dev`, so AI chat and statement import fail locally.
 
 ## Files
 - `src/app.js`: global `state`, hash navigation, event handlers, auth/session flow, save/load, AI chat call, CSV/PDF export
