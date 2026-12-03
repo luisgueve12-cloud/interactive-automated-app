@@ -20,6 +20,6 @@ npm run dev
 
 This runs the Vite frontend and its demo. Use a deployed Netlify environment to exercise sign-in, email confirmation, and private workspace storage end to end.
 
-The frontend uses JavaScript, CSS, SVG, and Vite. Netlify Identity provides accounts, and a Netlify Server API stores private workspace data in Netlify Database via Drizzle. Migrations are applied by Netlify during deployment. Imports use Papa Parse, PDF.js, and browser-side Tesseract OCR; the OCR language model loads from Vault on first use. PDF reports use jsPDF.
+The frontend uses JavaScript, CSS, SVG, and Vite. Supabase provides accounts and private workspace storage (revision-checked saves), and a Cloudflare Worker (`worker.js`) serves the app and the AI and statement-import endpoints, which call Google Gemini. Statements you import are sent to that service to be read; nothing is saved until you review and approve it. CSV export uses Papa Parse and PDF reports use jsPDF.
 
-Production and Deploy Previews verify logins against this project's primary Netlify Identity endpoint. If you deploy Vault to a different Netlify project, update `identityEndpoint` in `netlify/server/index.mjs` to that project's primary site URL and Identity user path before enabling sign-ins.
+Set `GEMINI_API_KEY` as a Cloudflare secret. AI chat and import require a signed-in account.

@@ -1,0 +1,9 @@
+{
+  "name": "Vault Money",
+  "short_name": "Vault",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f2f6ea",
+  "theme_color": "#204436",
+  "icons": [{ "src": "/vault.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

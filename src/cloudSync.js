@@ -23,8 +23,8 @@ export async function refreshSession() {
   return data?.session ?? null;
 }
 
-export async function signUpWithEmail(email, password) {
-  const { data, error } = await supabase.auth.signUp({ email, password });
+export async function signUpWithEmail(email, password, name = '') {
+  const { data, error } = await supabase.auth.signUp({ email, password, options: { data: { name } } });
   if (error) throw error;
   return data;
 }
@@ -51,21 +51,31 @@ export async function loadWorkspace(userId) {
   return data;
 }
 
-export async function saveWorkspace(userId, workspaceData, nextRevision = 1) {
-  const { data, error } = await supabase
-    .from('workspaces')
-    .upsert(
-      {
-        user_id: userId,
-        data: workspaceData,
-        revision: nextRevision,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: 'user_id' }
-    )
-    .select('data, revision, updated_at')
-    .single();
+export class WorkspaceConflictError extends Error {
+  constructor() {
+    super('This workspace changed in another tab or device. Reload to get the latest version, then try again.');
+    this.name = 'WorkspaceConflictError';
+  }
+}
 
-  if (error) throw error;
+// Optimistic concurrency: the write only lands if the stored revision is still the one we loaded.
+export async function saveWorkspace(userId, workspaceData, nextRevision = 1) {
+  const row = { data: workspaceData, revision: nextRevision, updated_at: new Date().toISOString() };
+  const table = supabase.from('workspaces');
+  const query = nextRevision <= 1
+    ? table.insert({ user_id: userId, ...row })
+    : table.update(row).eq('user_id', userId).eq('revision', nextRevision - 1);
+  const { data, error } = await query.select('data, revision, updated_at').maybeSingle();
+  if (error) {
+    if (error.code === '23505') throw new WorkspaceConflictError();
+    throw error;
+  }
+  if (!data) throw new WorkspaceConflictError();
   return data;
+}
+
+export async function authHeaders() {
+  const { data } = await supabase.auth.getSession();
+  const token = data?.session?.access_token;
+  return { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) };
 }

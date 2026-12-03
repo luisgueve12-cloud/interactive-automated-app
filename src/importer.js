@@ -1,4 +1,5 @@
-import { categorize, dayDate, id, normalizeCategory, round } from './model.js';
+import { authHeaders } from './cloudSync.js';
+import { categorize, dayDate, id, keyFor, normalizeCategory, round } from './model.js';
 
 function fileToBase64(file) {
   return new Promise((resolve, reject) => {
@@ -31,6 +32,7 @@ export async function scanFiles(files, workspace, _options = {}, onProgress = ()
   const notices = [];
   const debtUpdates = [];
   const knownAccounts = getKnownAccounts(workspace);
+  const seen = new Set((workspace?.transactions || []).map(keyFor));
 
   for (let i = 0; i < files.length; i++) {
     if (signal?.aborted) break;
@@ -43,7 +45,7 @@ export async function scanFiles(files, workspace, _options = {}, onProgress = ()
 
       const res = await fetch('/api/import', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await authHeaders(),
         signal,
         body: JSON.stringify({
           filename: file.name,
@@ -72,7 +74,7 @@ export async function scanFiles(files, workspace, _options = {}, onProgress = ()
           ? normalizeCategory(item.category, amount)
           : categorize(rawName, amount, workspace?.rules || []);
 
-        entries.push({
+        const entry = {
           id: id(),
           name: `[${accountLabel}] ${rawName}`,
           merchant: rawName,
@@ -83,7 +85,11 @@ export async function scanFiles(files, workspace, _options = {}, onProgress = ()
           accountType,
           institution: account.institution || '',
           last4: account.last4 || '',
-        });
+        };
+        const key = keyFor(entry);
+        entry.duplicate = seen.has(key);
+        seen.add(key);
+        entries.push(entry);
       }
 
       // Automatically track Credit Card statements in Debts

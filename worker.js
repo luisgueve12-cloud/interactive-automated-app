@@ -28,9 +28,12 @@ async function callGemini(apiKey, payload) {
         }
         lastError = data?.error?.message || `Gemini error (${res.status})`;
         if (res.status !== 503 && res.status !== 429 && res.status !== 404) {
-          throw new Error(lastError);
+          const fatal = new Error(lastError);
+          fatal.fatal = true;
+          throw fatal;
         }
       } catch (err) {
+        if (err.fatal) throw err;
         lastError = err.message || lastError;
       }
     }
@@ -42,9 +45,36 @@ async function callGemini(apiKey, payload) {
   throw new Error(lastError);
 }
 
+const SUPABASE_URL = 'https://pjlprqlsbxinltrbtdaf.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_S1sdFn5vL9hALOmLaK2v7Q_EovZYGsE';
+const MAX_BODY_BYTES = 12 * 1024 * 1024;
+
+// Spending the Gemini key requires a valid Supabase session, a same-origin caller, and a bounded body.
+async function guardAi(request, url) {
+  if (request.headers.get('origin') && request.headers.get('origin') !== url.origin) {
+    return Response.json({ error: 'Request not allowed.' }, { status: 403 });
+  }
+  if (Number(request.headers.get('content-length') || 0) > MAX_BODY_BYTES) {
+    return Response.json({ error: 'That file is too large. Try a smaller statement.' }, { status: 413 });
+  }
+  const token = request.headers.get('authorization')?.match(/^Bearer (\S{20,4096})$/)?.[1];
+  if (!token) return Response.json({ error: 'Sign in to use AI features.' }, { status: 401 });
+  const res = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+    headers: { Authorization: `Bearer ${token}`, apikey: SUPABASE_ANON_KEY },
+  }).catch(() => null);
+  if (!res) return Response.json({ error: 'Could not verify your sign-in. Try again.' }, { status: 503 });
+  if (!res.ok) return Response.json({ error: 'Your session expired. Sign in again.' }, { status: 401 });
+  return null;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+
+    if (request.method === 'POST' && (url.pathname === '/api/ai' || url.pathname === '/api/import')) {
+      const denied = await guardAi(request, url);
+      if (denied) return denied;
+    }
 
     if (url.pathname === '/api/ai' && request.method === 'POST') {
       try {

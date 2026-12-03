@@ -1,14 +1,16 @@
 import {
+  authHeaders,
   getCurrentUser,
   loadWorkspace,
   refreshSession,
   saveWorkspace,
+  WorkspaceConflictError,
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
   supabase,
 } from './cloudSync.js';
-import { categorize, dayDate, demoWorkspace, emptyWorkspace, guessBills, id, merchantRankings, normalizeCategory, round, spendingAlerts, summarize, validateWorkspace } from './model.js';
+import { categorize, dayDate, demoWorkspace, emptyWorkspace, guessBills, id, merchantRankings, normalizeCategory, round, spendCategories, spendingAlerts, summarize, validateWorkspace } from './model.js';
 import { badge, button, catName, empty, esc, icon, moneyFormatter } from './ui.js';
 import { billRow, challengeItems, filteredTransactions, pages, shell, transactionList } from './views.js';
 import { accountDialog, changeReviewDirection, deleteLabel, directionChange, entityDialog, importDialog, reviewDialog, reviewTally, settingsDialog, showDialog } from './dialogs.js';
@@ -27,17 +29,6 @@ const state = {
   revision: 0,
   range: '1M',
   periodMode: 'month',
-  'stat-filter': control => {
-    const stat = control.dataset.stat;
-    state.search = '';
-    state.listLimit = 50;
-    if (stat === 'income') { state.filter = 'income'; state.category = ''; }
-    else if (stat === 'expenses') { state.filter = 'expenses'; state.category = ''; }
-    else if (stat === 'debt') { state.filter = 'all'; state.category = 'debt'; }
-    else if (stat === 'savings') { state.filter = 'all'; state.category = 'savings'; }
-    if (state.page !== 'transactions') navigate('transactions');
-    else render();
-  },
   periodValue: '',
   search: '',
   filter: 'all',
@@ -147,34 +138,44 @@ async function submitAiPrompt(form) {
 
   const res = await fetch('/api/ai', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await authHeaders(),
     body: JSON.stringify({ message: prompt, lang: state.lang || 'en', summary: snapshot }),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'AI request failed.');
 
   const a = data.action;
+  let saveNote = '';
   if (a?.type) {
-    await save(next => {
-      if (a.type === 'transaction') {
-        const amt = round(Number(a.amount) || 0);
-        next.transactions.push({
-          id: id(),
-          name: a.name || 'Transaction',
-          date: dayDate(),
-          amount: amt,
-          category: a.category ? normalizeCategory(a.category, amt) : categorize(a.name || '', amt, next.rules),
-        });
-      } else if (a.type === 'bill') {
-        next.bills.push({ id: id(), name: a.name || 'Bill', amount: Math.abs(round(Number(a.amount) || 0)), day: Number(a.day) || 1, category: a.category || 'bills' });
-      } else if (a.type === 'goal') {
-        next.goals.push({ id: id(), name: a.name || 'Goal', date: dayDate(), target: round(Number(a.target) || 100), saved: round(Number(a.saved) || 0) });
-      } else if (a.type === 'debt') {
-        next.debts.push({ id: id(), name: a.name || 'Debt', balance: round(Number(a.balance) || 0), minimum: round(Number(a.minimum) || 25), apr: round(Number(a.apr) || 0) });
-      }
-    }, data.reply || 'Updated.');
+    try {
+      await save(next => applyAiAction(next, a), data.reply || 'Updated.');
+    } catch (error) {
+      saveNote = `
+
+(I couldn’t save that: ${error.message})`;
+    }
   }
-  openAiDialog(data.reply || 'Done.');
+  openAiDialog((data.reply || 'Done.') + saveNote);
+}
+
+// The model's output is untrusted: clamp every field into what validateWorkspace accepts.
+function applyAiAction(next, a) {
+  const name = String(a.name || '').trim().slice(0, 80);
+  const money = value => Math.abs(round(Number(value) || 0));
+  const spendOnly = category => spendCategories.includes(category) ? category : 'other';
+  if (a.type === 'transaction') {
+    const amount = round(Number(a.amount) || 0);
+    if (!amount) throw new Error('The amount can’t be zero.');
+    next.transactions.push({ id: id(), name: name || 'Transaction', date: dayDate(), amount, category: a.category ? normalizeCategory(a.category, amount) : categorize(name, amount, next.rules) });
+  } else if (a.type === 'bill') {
+    const amount = money(a.amount);
+    if (!amount) throw new Error('A bill needs an amount.');
+    next.bills.push({ id: id(), name: name || 'Bill', amount, day: Math.min(31, Math.max(1, Math.round(Number(a.day) || 1))), category: spendOnly(a.category) });
+  } else if (a.type === 'goal') {
+    next.goals.push({ id: id(), name: name || 'Goal', date: dayDate(), target: money(a.target) || 100, saved: money(a.saved) });
+  } else if (a.type === 'debt') {
+    next.debts.push({ id: id(), name: name || 'Debt', balance: money(a.balance), minimum: money(a.minimum) || 25, apr: Math.min(100, money(a.apr)) });
+  }
 }
 
 function render() {
@@ -184,11 +185,13 @@ function render() {
   mountDemoBanner();
 }
 
-function notify(message, type = '') {
+let undoAction = null;
+function notify(message, type = '', undo = null) {
   clearTimeout(toastTimer);
+  undoAction = undo;
   toast.className = `toast visible ${type}`;
-  toast.innerHTML = `${icon(type === 'error' ? 'circle' : 'check', 17)}<span>${esc(message)}</span>`;
-  toastTimer = setTimeout(() => { toast.className = 'toast'; }, 4600);
+  toast.innerHTML = `${icon(type === 'error' ? 'circle' : 'check', 17)}<span>${esc(message)}</span>${undo ? '<button type="button" class="toast-undo" data-action="undo">Undo</button>' : ''}`;
+  toastTimer = setTimeout(() => { toast.className = 'toast'; undoAction = null; }, undo ? 9000 : 4600);
 }
 
 function navigate(page, updateHistory = true) {
@@ -215,6 +218,7 @@ async function readCloudWorkspace(userId) {
   try {
     return await loadWorkspace(userId);
   } catch (error) {
+    if (error instanceof WorkspaceConflictError) throw error;
     const msg = String(error?.message || '').toLowerCase();
     if (msg.includes('jwt') || msg.includes('auth') || error?.status === 401) {
       const refreshed = await refreshSession().catch(() => null);
@@ -281,7 +285,7 @@ async function load(user) {
   }
 }
 
-async function save(updater, message) {
+async function save(updater, message, undo = null) {
   if (saving || state.loading || state.loadError) throw new Error('Please wait until Vault finishes opening or saving your workspace.');
   const next = structuredClone(state.workspace);
   updater(next);
@@ -300,7 +304,7 @@ async function save(updater, message) {
     }
     state.confirmingBulkDelete = false;
     render();
-    notify(message);
+    notify(message, '', undo);
   } finally { saving = false; }
 }
 
@@ -341,7 +345,7 @@ async function submitAuth(form) {
   let user;
   try {
     if (mode === 'signup') {
-      const res = await signUpWithEmail(email, password);
+      const res = await signUpWithEmail(email, password, textVal(values, 'name'));
       if (!res?.session) {
         accountDialog('login', 'Check your email for a confirmation link, then sign in.');
         return;
@@ -383,7 +387,7 @@ async function importFiles(files) {
   const owner = state.user?.id;
   const current = () => importScan === scan && !scan.signal.aborted && dialog.open && owner === state.user?.id && document.querySelector('#import-progress');
   const monthFirst = document.querySelector('#date-format')?.value !== 'dmy';
-  showDialog('Reading your files', 'The files stay on this device while Vault looks for transactions.', `<div class="import-reading" role="status"><span class="spinner" aria-hidden="true"></span><strong id="import-progress">Preparing to read…</strong></div><div class="dialog-actions">${button('Cancel import', 'close')}</div>`);
+  showDialog('Reading your files', 'Vault sends each file to an AI service to read it. Nothing is saved until you approve it.', `<div class="import-reading" role="status"><span class="spinner" aria-hidden="true"></span><strong id="import-progress">Preparing to read…</strong></div><div class="dialog-actions">${button('Cancel import', 'close')}</div>`);
   try {
     const { scanFiles } = await import('./importer.js');
     if (!current()) return;
@@ -409,7 +413,7 @@ async function submitReview(form) {
     next.transactions.push(...entries);
     next.debts = Array.isArray(next.debts) ? next.debts : [];
     for (const update of pendingDebtUpdates) {
-      if (!update?.name) continue;
+      if (!update?.name || !entries.some(entry => entry.name.startsWith(`[${update.name}]`))) continue;
       const idx = next.debts.findIndex(d => String(d.name || '').trim().toLowerCase() === update.name.trim().toLowerCase());
       const targetBalance = update.statementBalance !== null
         ? round(Math.max(0, update.statementBalance))
@@ -422,13 +426,13 @@ async function submitReview(form) {
           id: id(),
           name: update.name,
           balance: targetBalance,
-          minimum: round(Math.max(25, targetBalance * 0.02)),
-          apr: 21.99,
+          minimum: update.minimum > 0 ? update.minimum : round(Math.max(25, targetBalance * 0.02)),
+          apr: update.apr >= 0 && update.apr <= 100 ? update.apr : 21.99,
         });
       }
     }
-    pendingDebtUpdates = [];
   }, `${entries.length} ${entries.length === 1 ? 'transaction' : 'transactions'} imported & debt updated.`);
+  pendingDebtUpdates = [];
   dialog.close();
 }
 
@@ -499,6 +503,15 @@ async function restoreBackup(form) {
 const restricted = new Set([...Object.keys(collections), 'import', 'settings', 'report', 'export-csv', 'backup', 'restore', 'reminders', 'toggle-select', 'select-all', 'clear-selection', 'request-bulk-delete', 'confirm-bulk-delete']);
 
 const actions = {
+  undo: async () => { const run = undoAction; undoAction = null; toast.className = 'toast'; if (run) await run(); },
+  'stat-filter': control => {
+    const stat = control.dataset.stat;
+    const next = { income: ['income', ''], expenses: ['expenses', ''], debt: ['all', 'debt'], savings: ['all', 'savings'] }[stat];
+    if (!next) return;
+    Object.assign(state, { search: '', listLimit: 50, filter: next[0], category: next[1] });
+    if (state.page !== 'transactions') navigate('transactions');
+    else render();
+  },
   'set-lang': control => {
     const lang = control.dataset.lang === 'es' ? 'es' : 'en';
     state.lang = lang;
@@ -589,11 +602,13 @@ const actions = {
     if (!state.selectedIds.size) return;
     const count = state.selectedIds.size;
     const idsToDelete = new Set(state.selectedIds);
+    const removed = state.workspace.transactions.filter(item => idsToDelete.has(item.id));
     await save(
       next => {
         next.transactions = next.transactions.filter(item => !idsToDelete.has(item.id));
       },
-      `Deleted ${count} ${count === 1 ? 'transaction' : 'transactions'}.`
+      `Deleted ${count} ${count === 1 ? 'transaction' : 'transactions'}.`,
+      () => save(next => { next.transactions.push(...removed); }, `Restored ${removed.length} ${removed.length === 1 ? 'transaction' : 'transactions'}.`)
     );
     state.selectedIds.clear();
     render();
@@ -765,8 +780,12 @@ document.addEventListener('mouseover', event => {
 document.addEventListener('focusin', event => {
   if (event.target.classList.contains('plot-point')) actions['chart-point'](event.target);
 });
+if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorker.register('/sw.js').catch(() => {});
+
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && state.menu && !dialog.open) actions.menu();
+  const tile = event.target.closest?.('article[role="button"][data-action]');
+  if (tile && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); tile.click(); }
 });
 dialog.addEventListener('cancel', event => { if (dialog.dataset.busy === 'true') event.preventDefault(); });
 dialog.addEventListener('close', () => {

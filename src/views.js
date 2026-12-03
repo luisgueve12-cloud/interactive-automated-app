@@ -164,6 +164,7 @@ export function shell(state) {
       </main>
       <footer class="footer"><span>${icon('vault', 14)} Vault Money</span><span>${state.user ? 'Personal workspace' : 'Sample data · Changes reset on refresh'}</span></footer>
     </div>
+    <nav class="bottom-nav" aria-label="Quick navigation">${pages.slice(0, 4).map(([key, name, glyph]) => `<a href="#${key}" data-page="${key}" class="${key === state.page ? 'active' : ''}" ${key === state.page ? 'aria-current="page"' : ''}>${icon(glyph, 20)}<span>${name}</span></a>`).join('')}<button type="button" data-action="menu" aria-label="More pages" aria-expanded="${state.menu}">${icon('menu', 20)}<span>More</span></button></nav>
   </div>`;
 }
 
